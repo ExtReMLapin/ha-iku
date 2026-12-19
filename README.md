@@ -66,7 +66,7 @@ The conversations go into a private claude.ai project called "Home Assistant voi
 
 ### Choosing the model
 
-The default is Haiku. Choose the model in the integration's **Configure** menu (Settings, Devices & services, HA-Iku), which also holds the voice and the speed and shows the model that answers now. The same choice is available as the `Claude model` selector, by voice (`set_model`), and with the `ha_iku.set_tts_voice` service: they all change the same saved setting, so a change made by voice shows in the menu the next time you open it.
+The default is Haiku. Choose the model in the integration's **Configure** button (Settings, Devices & services, HA-Iku, on the `Claude` line) or with the gear of the conversation agent (also reachable from the Assist screen). Both hold the voice and the speed too, and show the model that answers now. The same choice is available as the `Claude model` selector, by voice (`set_model`), and with the `ha_iku.set_tts_voice` service: they all change the same saved setting, so a change made by voice shows in the menu the next time you open it.
 
 - Haiku and Sonnet are applied at once.
 - Heavier models (Opus, and the top-tier Fable and Mythos) come with a warning: they use your subscription allowance faster, and in the author's tests Opus started to speak a little later than Haiku. By voice, such a change is refused the first time. It is applied only if you ask again in a later sentence, within three minutes. From the selector or the service, it is applied at once, with a persistent notification.

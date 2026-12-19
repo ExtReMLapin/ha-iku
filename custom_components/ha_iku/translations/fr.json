@@ -54,5 +54,42 @@
         }
       }
     }
+  },
+  "config_subentries": {
+    "conversation": {
+      "step": {
+        "reconfigure": {
+          "title": "Modèle et voix",
+          "description": "Répond actuellement : **{current}**{served}.\\n\\nQuel modèle Claude répond, et comment il parle. Haiku est le choix par défaut : rapide et léger pour ton abonnement. Les modèles plus lourds (Opus, Fable, Mythos) l'épuisent plus vite et peuvent répondre un peu plus tard. Un changement fait à la voix apparaît aussi ici.",
+          "data": {
+            "model": "Modèle Claude",
+            "voice": "Voix",
+            "speed": "Vitesse"
+          }
+        },
+        "confirm_model": {
+          "title": "Un modèle lourd",
+          "description": "**{model}**\\n\\n{notice}\\n\\nTu veux l'utiliser pour la maison ?",
+          "data": {
+            "confirm": "Oui, l'utiliser"
+          }
+        },
+        "user": {
+          "title": "Ajouter un agent de conversation Claude",
+          "data": {
+            "name": "Nom"
+          }
+        }
+      },
+      "entry_type": "Agent de conversation",
+      "initiate_flow": {
+        "reconfigure": "Modèle et voix",
+        "user": "Ajouter un agent de conversation"
+      },
+      "abort": {
+        "entry_not_loaded": "Impossible d'ajouter un agent tant que la configuration est désactivée.",
+        "reconfigure_successful": "Réglages enregistrés."
+      }
+    }
   }
 }

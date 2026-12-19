@@ -102,26 +102,17 @@ class HaIkuConfigFlow(ConfigFlow, domain=DOMAIN):
         return {"conversation": AgentFlow}
 
 
-class AgentFlow(ConfigSubentryFlow):
-    """Add a conversation agent. Its only setting is its name."""
+class _ModelVoiceSteps:
+    """The model, the voice and the speed in one form, kept with the voice settings.
 
-    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
-        if user_input is None:
-            return self.async_show_form(step_id="user", data_schema=_name_schema(AGENT_NAME))
-        return self.async_create_entry(title=str(user_input.get(CONF_NAME) or AGENT_NAME), data={})
+    It is offered in two places, which change the same saved setting: the Configure
+    button of the entry and the gear of the conversation agent in the Assist screen.
+    """
 
-    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
-        return self.async_abort(reason="reconfigure_successful")
+    _asked: dict[str, Any]
+    _models: list[dict[str, Any]]
 
-
-class HaIkuOptionsFlow(OptionsFlow):
-    """The model, the voice and the speed. They are kept with the voice settings, not in the entry."""
-
-    def __init__(self) -> None:
-        self._asked: dict[str, Any] = {}
-        self._models: list[dict[str, Any]] = []
-
-    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+    async def _async_settings(self, user_input: dict[str, Any] | None, step_id: str):
         settings = await async_load_settings(self.hass)
         self._models = await async_account_models(self.hass)
         if user_input is not None:
@@ -149,15 +140,15 @@ class HaIkuOptionsFlow(OptionsFlow):
         )
         served = self.hass.data.get(DATA_SEEN)
         return self.async_show_form(
-            step_id="init",
+            step_id=step_id,
             data_schema=schema,
             description_placeholders={
                 "current": name_of(self._models, current_model(self.hass)),
-                "served": f" (claude.ai last answered with {served})" if served else "",
+                "served": f" ({served})" if served else "",
             },
         )
 
-    async def async_step_confirm_model(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+    async def async_step_confirm_model(self, user_input: dict[str, Any] | None = None):
         """A heavy model uses the subscription faster: ask once more, with the warning."""
         chosen = self._asked[CONF_MODEL]
         entry = next((m for m in self._models if m["id"] == chosen), None)
@@ -175,8 +166,33 @@ class HaIkuOptionsFlow(OptionsFlow):
             },
         )
 
-    async def _apply(self, data: dict[str, Any]) -> ConfigFlowResult:
+    async def _apply(self, data: dict[str, Any]):
         await async_set_voice(
             self.hass, voice=data[CONF_VOICE], speed=float(data[CONF_SPEED]), model=data[CONF_MODEL]
         )
+        return self._done()
+
+
+class AgentFlow(_ModelVoiceSteps, ConfigSubentryFlow):
+    """Add a conversation agent (its name), and change the model and the voice from its gear."""
+
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
+        if user_input is None:
+            return self.async_show_form(step_id="user", data_schema=_name_schema(AGENT_NAME))
+        return self.async_create_entry(title=str(user_input.get(CONF_NAME) or AGENT_NAME), data={})
+
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
+        return await self._async_settings(user_input, "reconfigure")
+
+    def _done(self) -> SubentryFlowResult:
+        return self.async_abort(reason="reconfigure_successful")
+
+
+class HaIkuOptionsFlow(_ModelVoiceSteps, OptionsFlow):
+    """The Configure button of the entry."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        return await self._async_settings(user_input, "init")
+
+    def _done(self) -> ConfigFlowResult:
         return self.async_create_entry(data={})
