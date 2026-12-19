@@ -1,0 +1,23 @@
+{
+  "domain": "ha_iku",
+  "name": "HA-Iku",
+  "after_dependencies": [
+    "assist_pipeline",
+    "intent"
+  ],
+  "codeowners": [
+    "@ExtReMLapin"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "conversation",
+    "stt",
+    "tts"
+  ],
+  "documentation": "https://github.com/ExtReMLapin/ha-iku",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "requirements": [],
+  "version": "0.1.0",
+  "issue_tracker": "https://github.com/ExtReMLapin/ha-iku/issues"
+}

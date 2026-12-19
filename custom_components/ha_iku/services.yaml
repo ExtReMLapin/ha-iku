@@ -1,0 +1,52 @@
+set_tts_voice:
+  name: Set Claude voice
+  description: Change the default voice and/or speed of the Claude text-to-speech, immediately and persistently.
+  fields:
+    voice:
+      name: Voice
+      description: Voice id, for example fr-douce, fr-claire, buttery, airy, glassy, rounded.
+      example: "fr-claire"
+    model:
+      name: Model
+      description: >-
+        Claude model that answers (for example claude-haiku-5-5 or claude-sonnet-5-5), or
+        "default" for the one claude.ai picks (Haiku when this was written). Check the debug log
+        line "Model that answers": the website may serve another version than the one asked
+        (asking claude-opus-5-5 was answered by claude-opus-4-8).
+      example: "claude-sonnet-5-5"
+    speed:
+      name: Speed
+      description: Speaking speed from 0.7 to 1.5.
+      example: 1.1
+      selector:
+        number:
+          min: 0.7
+          max: 1.5
+          step: 0.05
+
+set_web_session:
+  name: Renew the claude.ai website session
+  description: >-
+    Give a new claude.ai session (the value of the sessionKey cookie, or the whole Cookie
+    header). It is checked against claude.ai first and nothing changes if it is refused.
+  fields:
+    cookie:
+      name: Cookie
+      description: The sessionKey value, or the whole Cookie header of claude.ai.
+      required: true
+      selector:
+        text:
+
+archive_conversations:
+  name: Archive the voice conversations
+  description: Export every voice conversation of the pod to Markdown files (claude_conversations folder), move it into the claude.ai project "Home Assistant voice" and archive the idle ones on claude.ai.
+  fields:
+    limit:
+      name: Limit
+      description: How many recent conversations to look at.
+      example: 200
+      selector:
+        number:
+          min: 1
+          max: 500
+          mode: box

@@ -1,0 +1,37 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Claude voice mode",
+        "description": "Nothing to sign in to here. After adding the integration, give it your claude.ai website session with the `ha_iku.set_web_session` service (see the documentation).",
+        "data": {
+          "name": "Name"
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Already configured. Only one entry is possible."
+    }
+  },
+  "config_subentries": {
+    "conversation": {
+      "abort": {
+        "entry_not_loaded": "Cannot add things while the configuration is disabled.",
+        "reconfigure_successful": "Options updated successfully."
+      },
+      "entry_type": "Conversation agent",
+      "initiate_flow": {
+        "reconfigure": "Reconfigure conversation agent",
+        "user": "Add conversation agent"
+      },
+      "step": {
+        "user": {
+          "title": "Add Claude conversation",
+          "data": {
+            "name": "Name"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,44 @@
+"""HA-Iku: Claude's voice mode for Home Assistant."""
+
+from __future__ import annotations
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant
+
+from .const import LEGACY_ENTRY_KEYS, LOGGER
+
+PLATFORMS = (Platform.CONVERSATION, Platform.SELECT, Platform.STT, Platform.TTS)
+
+type HaIkuEntry = ConfigEntry
+
+
+def _drop_legacy_keys(hass: HomeAssistant, entry: HaIkuEntry) -> None:
+    stale = [key for key in LEGACY_ENTRY_KEYS if key in entry.data]
+    if not stale:
+        return
+    kept = {key: value for key, value in entry.data.items() if key not in stale}
+    hass.config_entries.async_update_entry(entry, data=kept)
+    LOGGER.info("Removed the unused Claude sign-in token from the configuration")
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: HaIkuEntry) -> bool:
+    """Everything goes through the claude.ai website session (a cookie kept in the
+    configuration folder, see the ``set_web_session`` service)."""
+    from . import access, phone_confirm
+    from .api import register_tool_apis
+
+    _drop_legacy_keys(hass, entry)
+    entry.async_on_unload(register_tool_apis(hass, entry))
+    entry.async_on_unload(access.async_register_confirmer(hass, phone_confirm.confirmer(hass)))
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_on_unload(entry.add_update_listener(_reload_on_change))
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: HaIkuEntry) -> bool:
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def _reload_on_change(hass: HomeAssistant, entry: HaIkuEntry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)

@@ -1,0 +1,20 @@
+# Never published: session cookie, traces, local rules, logs, caches
+claude_web_session.*
+claude_audit/
+claude_conversations/
+claude_access.yaml
+secrets.yaml
+.env
+*.log
+*.log.*
+*.db
+*.db-*
+.storage/
+__pycache__/
+*.pyc
+
+# Kept in the working folder, not published (notes, planning, bench scripts, old copies)
+docs/
+tools/
+*.avant*
+avant-*/
