@@ -12,6 +12,7 @@ from homeassistant.config_entries import (
     ConfigFlow,
     ConfigFlowResult,
     ConfigSubentryFlow,
+    OptionsFlow,
     SubentryFlowResult,
 )
 from homeassistant.const import CONF_NAME
@@ -19,9 +20,16 @@ from homeassistant.core import callback
 from homeassistant.helpers import selector
 
 from .const import DOMAIN
+from .models import DATA_SEEN, DEFAULT_MODEL, async_account_models, current_model, name_of, tier, warning
+from .tts import async_load_settings, async_set_voice
+from .voice_tts import ALL_VOICES
 from .web_archive import SessionError, async_set_web_session
 
 CONF_COOKIE = "cookie"
+CONF_MODEL = "model"
+CONF_VOICE = "voice"
+CONF_SPEED = "speed"
+CONF_CONFIRM = "confirm"
 ENTRY_NAME = "Claude"
 AGENT_NAME = "Claude conversation"
 
@@ -83,6 +91,11 @@ class HaIkuConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_update_reload_and_abort(self._get_reconfigure_entry(), reason="reconfigure_successful")
         return self.async_show_form(step_id="reconfigure", data_schema=COOKIE_SCHEMA, errors=errors)
 
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        return HaIkuOptionsFlow()
+
     @classmethod
     @callback
     def async_get_supported_subentry_types(cls, config_entry: ConfigEntry) -> dict[str, type[ConfigSubentryFlow]]:
@@ -99,3 +112,71 @@ class AgentFlow(ConfigSubentryFlow):
 
     async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
         return self.async_abort(reason="reconfigure_successful")
+
+
+class HaIkuOptionsFlow(OptionsFlow):
+    """The model, the voice and the speed. They are kept with the voice settings, not in the entry."""
+
+    def __init__(self) -> None:
+        self._asked: dict[str, Any] = {}
+        self._models: list[dict[str, Any]] = []
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        settings = await async_load_settings(self.hass)
+        self._models = await async_account_models(self.hass)
+        if user_input is not None:
+            self._asked = dict(user_input)
+            chosen = user_input[CONF_MODEL]
+            if chosen != (settings.get("model") or "default") and chosen != "default" and tier(chosen) != "light":
+                return await self.async_step_confirm_model()
+            return await self._apply(self._asked)
+        models = [
+            selector.SelectOptionDict(value="default", label=f"Default ({name_of(self._models, DEFAULT_MODEL)})"),
+            *(selector.SelectOptionDict(value=m["id"], label=m["name"]) for m in self._models),
+        ]
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_MODEL, default=settings.get("model") or "default"): selector.SelectSelector(
+                    selector.SelectSelectorConfig(options=models, mode=selector.SelectSelectorMode.DROPDOWN)
+                ),
+                vol.Required(CONF_VOICE, default=settings["voice"]): selector.SelectSelector(
+                    selector.SelectSelectorConfig(options=list(ALL_VOICES), mode=selector.SelectSelectorMode.DROPDOWN)
+                ),
+                vol.Required(CONF_SPEED, default=settings["speed"]): selector.NumberSelector(
+                    selector.NumberSelectorConfig(min=0.7, max=1.5, step=0.05, mode=selector.NumberSelectorMode.SLIDER)
+                ),
+            }
+        )
+        served = self.hass.data.get(DATA_SEEN)
+        return self.async_show_form(
+            step_id="init",
+            data_schema=schema,
+            description_placeholders={
+                "current": name_of(self._models, current_model(self.hass)),
+                "served": f" (claude.ai last answered with {served})" if served else "",
+            },
+        )
+
+    async def async_step_confirm_model(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """A heavy model uses the subscription faster: ask once more, with the warning."""
+        chosen = self._asked[CONF_MODEL]
+        entry = next((m for m in self._models if m["id"] == chosen), None)
+        if user_input is not None:
+            data = dict(self._asked)
+            if not user_input[CONF_CONFIRM]:
+                data[CONF_MODEL] = (await async_load_settings(self.hass)).get("model") or "default"
+            return await self._apply(data)
+        return self.async_show_form(
+            step_id="confirm_model",
+            data_schema=vol.Schema({vol.Required(CONF_CONFIRM, default=False): bool}),
+            description_placeholders={
+                "model": entry["name"] if entry else chosen,
+                "notice": (warning(entry) if entry else None) or "",
+            },
+        )
+
+    async def _apply(self, data: dict[str, Any]) -> ConfigFlowResult:
+        await async_set_voice(
+            self.hass, voice=data[CONF_VOICE], speed=float(data[CONF_SPEED]), model=data[CONF_MODEL]
+        )
+        return self.async_create_entry(data={})

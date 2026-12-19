@@ -55,5 +55,25 @@
         }
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Model and voice",
+        "description": "Currently answering: **{current}**{served}.\\n\\nWhich Claude model answers, and how it sounds. Haiku is the default: quick and light on your subscription. Heavier models (Opus, Fable, Mythos) use it up faster and can answer a little later. A change made by voice shows here too.",
+        "data": {
+          "model": "Claude model",
+          "voice": "Voice",
+          "speed": "Speed"
+        }
+      },
+      "confirm_model": {
+        "title": "A heavy model",
+        "description": "**{model}**\\n\\n{notice}\\n\\nDo you want to use it for the home?",
+        "data": {
+          "confirm": "Yes, use it"
+        }
+      }
+    }
   }
 }

@@ -16,7 +16,7 @@ Everything below is in `custom_components/ha_iku/`.
 
 - `__init__.py`: entry setup. Loads the cookie (raises reauth if there is none), registers the tools API and the phone confirmer, forwards to the four platforms (conversation, select, stt, tts), reloads on entry change. Removes legacy sign-in keys from the entry.
 - `const.py`: `DOMAIN`, `LOGGER`, legacy entry keys.
-- `config_flow.py`: the form (name + `sessionKey` cookie), reauth, reconfigure, and the conversation subentry. One entry only.
+- `config_flow.py`: the form (name + `sessionKey` cookie), reauth, reconfigure, the conversation subentry, and the options menu (model, voice, speed, with a confirmation step and warning for heavy models; it reads and writes the same saved settings as `tts.async_set_voice`). One entry only.
 - `web_archive.py`: cookie parsing and checking (`normalize_cookie`, `async_set_web_session`), session-age warnings, Markdown export of conversations to `claude_conversations/`, archiving on claude.ai, the services `set_web_session` and `archive_conversations`, a daily tidy.
 - `voice_web.py`: the core. `VoiceWeb` holds the cookie (private `Store`), the organisation, the current claude.ai conversation, the claude.ai project, and the hand-off between the three Assist stages. `VoiceTurn` is one spoken turn: WebSocket to claude.ai, microphone feed, frame and SSE parsing, tool execution, watchdog.
 - `stt.py`: speech-to-text entity. Opens a `VoiceTurn`, pumps the audio into it, waits for the transcript, hands the turn over.
