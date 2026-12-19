@@ -6,7 +6,7 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant
 
-from .const import LOGGER
+from .const import DOMAIN, LOGGER, MAX_ATTEMPTS, RETRY_MARK
 
 # The device list shows "Name (also: alias, alias)". Claude sometimes copies the whole line
 # as the name, which matches nothing: keep the first name only.
@@ -27,12 +27,42 @@ def _failure_text(hass: HomeAssistant, name: str, args: dict[str, Any], err: Exc
     if isinstance(err, intent.IntentError):
         return (
             f"Not done: {reason}.{suggestions(hass, args)} Use one of these exact names (without any "
-            "'(also: ...)' part) and try again once; if it still fails, say you could not."
+            f"'(also: ...)' part). {RETRY_MARK}"
         )
     return (
         f"Not done: the action failed ({reason}). If a different name, room or value could work, "
-        "correct it and try once more; otherwise say briefly that you could not."
+        f"correct it and try again. {RETRY_MARK}"
     )
+
+
+ATTEMPT_WINDOW = 90.0  # seconds: failures this far apart are not the same effort
+
+
+def count_attempt(hass: HomeAssistant, key: str, failed: bool) -> int:
+    """Failures in a row for this turn (0 after a success); a quiet gap starts over."""
+    import time
+
+    store: dict[str, tuple[int, float]] = hass.data.setdefault(f"{DOMAIN}_attempts", {})
+    now = time.monotonic()
+    count, seen = store.get(key, (0, now))
+    if not failed:
+        store.pop(key, None)
+        return 0
+    count = 1 if now - seen > ATTEMPT_WINDOW else count + 1
+    store[key] = (count, now)
+    for old in [k for k, (_, t) in store.items() if now - t > ATTEMPT_WINDOW * 4]:
+        store.pop(old, None)
+    return count
+
+
+def retry_sentence(count: int) -> str:
+    """Where the turn stands, for Claude. The retries are silent: no message between attempts."""
+    if count < MAX_ATTEMPTS:
+        return (
+            f"This was attempt {count} of {MAX_ATTEMPTS}: correct what you can and try again, "
+            "without saying anything yet."
+        )
+    return f"{MAX_ATTEMPTS} attempts failed: stop, and say briefly that you could not."
 
 
 def clean_device_names(args: dict[str, Any]) -> dict[str, Any]:
@@ -134,6 +164,9 @@ async def async_execute_tool(
     except Exception as err:  # noqa: BLE001 - tell Claude, who can explain or retry
         LOGGER.warning("Tool %s failed: %s", name, err, exc_info=True)
         text, is_error = _failure_text(hass, name, args, err), True
+    failed = is_error or text.startswith("Not done")
+    attempts = count_attempt(hass, turn_id or turn_key or conv or "", failed)
+    text = text.replace(RETRY_MARK, retry_sentence(attempts) if failed else "")
     LOGGER.debug("Tool %s(%s) -> %s", name, args, text[:300])
     text = await identity.async_stamp(hass, turn_id, llm_context, text[:5900])
     return text[:6000], is_error

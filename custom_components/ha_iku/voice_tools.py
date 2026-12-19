@@ -27,7 +27,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
 from . import identity
-from .const import LOGGER
+from .const import LOGGER, RETRY_MARK
 from .extra_tools import EXTRA_NAMES, EXTRA_SPECS
 from .models import MODEL_SPEC, MODEL_TOOL
 
@@ -239,8 +239,8 @@ VOICE_PERSONA = (
     "are about to do for the home: do it, then confirm briefly. Call independent tools "
     "together.\n\n"
     "Use device names exactly as listed below. If the user names no room, do not guess one. If "
-    "a request fits several devices or rooms, ask one short question. After a failure, retry "
-    "once with a listed name, then say you could not.{confirm} If speech is unclear, cut off, "
+    "a request fits several devices or rooms, ask one short question. After a failure, correct "
+    "the name or the value and retry, up to three attempts in all, then say you could not.{confirm} If speech is unclear, cut off, "
     "or clearly not meant for you, answer in a few words and use no tool.\n\n"
     "For a timer, a reminder or anything to do later, call set_timer with what you will do when "
     "the time is up: you will be woken up then, in this conversation, and can act before "
@@ -494,7 +494,7 @@ def compact_result(hass: HomeAssistant, name: str, result: Any, args: dict[str, 
             code = (result.get("data") or {}).get("code", "")
             reason = ERROR_TEXT.get(code) or "the action failed"
             extra = suggestions(hass, args or {}) if code in ("no_valid_targets", "no_intent_match") else ""
-            return f"Not done: {reason}.{extra} Retry once with an exact name, otherwise say you could not."
+            return f"Not done: {reason}.{extra} {RETRY_MARK}"
         if isinstance(result.get("result"), str) and result["result"].startswith("Live Context"):
             return _live_context(result["result"])
     return result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
