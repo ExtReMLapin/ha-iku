@@ -122,3 +122,4 @@ Meaning of a refusal: a refusal is "Not done: <reason>", followed by `ONLY_THIS_
 - Debug logs: set the level of `custom_components.ha_iku` to debug. The level is lost on each restart. The log line "Model that answers" shows which model claude.ai used.
 - Restart the container after a code change. Run a syntax and lint check on the files you touched.
 - Not yet tested: a real satellite, a real room, a real phone, sentence triggers (they need "prefer handling commands locally", and Home Assistant might answer before the agent claims the turn).
+- The text of a spoken answer is written far faster than it is read aloud. The voice session audio is closed only after `AUDIO_IDLE_SECONDS` without any sound (or at `playback_end`), never a fixed time after the text ends: a fixed 8 s cut the speech in the middle of a long answer. Home Assistant reopens the microphone when an answer ends with a question mark, so a cut audio looks like "it asked me to speak".

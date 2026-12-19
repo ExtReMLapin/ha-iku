@@ -82,6 +82,9 @@ TURN_WATCHDOG = 90.0
 HANDOFF_TTL = 30.0
 # Wait for the transcript this long after the first audio.
 TRANSCRIPT_TIMEOUT = 25.0
+# The text of an answer is written far faster than it is spoken: the audio is closed only
+# after this long without any sound, never a fixed time after the text ended.
+AUDIO_IDLE_SECONDS = 8.0
 
 # Tools the voice session of claude.ai runs on its own side.
 SERVER_TOOLS = frozenset({"web_search"})
@@ -519,6 +522,8 @@ class VoiceTurn:
         self.transcript_text = ""
         self.text_q: asyncio.Queue[tuple | None] = asyncio.Queue()
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self._audio_seen = time.monotonic()
+        self._audio_closed = False
         self.handed_at = time.monotonic()
         self.t_open = time.monotonic()
         self._ws: aiohttp.ClientWebSocketResponse | None = None
@@ -632,6 +637,7 @@ class VoiceTurn:
             async for msg in self._ws:
                 if msg.type == aiohttp.WSMsgType.BINARY:
                     self.mark("reply_audio_first")
+                    self._audio_seen = time.monotonic()
                     self.audio_q.put_nowait(msg.data)
                 elif msg.type == aiohttp.WSMsgType.TEXT:
                     try:
@@ -649,7 +655,22 @@ class VoiceTurn:
         if not self.transcript.done():
             self.transcript.set_result(None)
         self.text_q.put_nowait(None)
-        self.audio_q.put_nowait(None)
+        self._close_audio()
+
+    def _close_audio(self) -> None:
+        if not self._audio_closed:
+            self._audio_closed = True
+            self.audio_q.put_nowait(None)
+
+    def _watch_audio(self) -> None:
+        """Close the audio once no sound has come for AUDIO_IDLE_SECONDS."""
+        if self._audio_closed:
+            return
+        idle = time.monotonic() - self._audio_seen
+        if idle >= AUDIO_IDLE_SECONDS:
+            self._close_audio()
+        else:
+            self.hass.loop.call_later(AUDIO_IDLE_SECONDS - idle, self._watch_audio)
 
     def _on_frame(self, frame: dict[str, Any]) -> None:
         kind = frame.get("type")
@@ -698,7 +719,7 @@ class VoiceTurn:
             self._on_sse(event.get("data", event))
         elif kind == "playback_end":
             self.mark("reply_audio_end")
-            self.audio_q.put_nowait(None)
+            self._close_audio()
         elif kind == "error":
             LOGGER.warning("Voice session error: %s", json.dumps(frame)[:300])
 
@@ -753,7 +774,7 @@ class VoiceTurn:
         elif etype == "message_stop":
             self.text_q.put_nowait(None)
             # The audio normally ends with ``playback_end``; do not wait forever if it does not.
-            self.hass.loop.call_later(8.0, self.audio_q.put_nowait, None)
+            self.hass.loop.call_later(AUDIO_IDLE_SECONDS, self._watch_audio)
 
     # -- the tool -------------------------------------------------------------------
 
