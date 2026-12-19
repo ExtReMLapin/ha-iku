@@ -42,6 +42,29 @@ COOKIE_FILE = "claude_web_session.txt"
 EXPIRY_FILE = "claude_web_session.expires"
 # The website session lasts about this many days.
 SESSION_LIFETIME_DAYS = 28
+# claude.ai answers "rate limited" (HTTP 429) from the second message on to a session that has
+# no device id: found by removing cookies one half at a time. Any random UUID is enough.
+DEVICE_COOKIE = "anthropic-device-id"
+
+
+def session_key(cookie: str | None) -> str:
+    """The value of the sessionKey cookie, to tell one session from another."""
+    for part in (cookie or "").split(";"):
+        name, _, value = part.strip().partition("=")
+        if name == "sessionKey":
+            return value
+    return ""
+
+
+def with_device_id(cookie: str, previous: str | None = None) -> str:
+    """Add a device id when the cookie has none: the one of the previous cookie, else a new one."""
+    if f"{DEVICE_COOKIE}=" in cookie:
+        return cookie
+    for part in (previous or "").split(";"):
+        name, _, value = part.strip().partition("=")
+        if name == DEVICE_COOKIE and value:
+            return f"{cookie}; {DEVICE_COOKIE}={value}"
+    return f"{cookie}; {DEVICE_COOKIE}={uuid.uuid4()}"
 BASE = "https://claude.ai"
 WS_BASE = "wss://claude.ai"
 USER_AGENT = (
@@ -152,12 +175,16 @@ class VoiceWeb:
             self._expires = stored.get("expires")
             self._saved = stored.get("saved") or 0.0
             self._loaded = True
+            if self._cookie and (fixed := with_device_id(self._cookie)) != self._cookie:
+                self._cookie = fixed
+                await self._store.async_save({"cookie": fixed, "expires": self._expires, "saved": self._saved})
         now = time.monotonic()
         if now - self._dropbox_checked > 30.0:
             self._dropbox_checked = now
             await self._async_take_dropbox()
 
     async def async_save_cookie(self, cookie: str, expires: float | None = None) -> None:
+        cookie = with_device_id(cookie, self._cookie)
         self._cookie, self._expires, self._saved, self._loaded = cookie, expires, time.time(), True
         await self._store.async_save({"cookie": cookie, "expires": expires, "saved": self._saved})
 

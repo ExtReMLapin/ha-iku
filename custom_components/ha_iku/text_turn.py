@@ -23,6 +23,23 @@ from .voice_web import BASE, VoiceWeb, VoiceWebError
 TURN_TIMEOUT = 120
 
 
+async def _refusal_detail(resp: aiohttp.ClientResponse) -> str:
+    """Why claude.ai refused: its error message and the wait it asks for (never a cookie)."""
+    detail = ""
+    if wait := resp.headers.get("Retry-After"):
+        detail += f", retry after {wait[:20]} s"
+    try:
+        raw = (await resp.content.read(600)).decode("utf-8", "replace")
+        data = json.loads(raw)
+        error = data.get("error", data) if isinstance(data, dict) else {}
+        message = error.get("message") if isinstance(error, dict) else None
+        kind = error.get("type") if isinstance(error, dict) else None
+        text = " ".join(str(part) for part in (kind, message) if part)
+    except (ValueError, aiohttp.ClientError):
+        text = raw.strip()[:160] if "raw" in locals() else ""
+    return f"{detail}: {text[:200]}" if text else detail
+
+
 async def async_text_turn(
     hass: HomeAssistant,
     web: VoiceWeb,
@@ -85,7 +102,7 @@ async def async_text_turn(
             timeout=aiohttp.ClientTimeout(total=TURN_TIMEOUT, sock_read=60),
         ) as resp:
             if resp.status != 200:
-                raise VoiceWebError(f"The text turn was refused (HTTP {resp.status})")
+                raise VoiceWebError(f"The text turn was refused (HTTP {resp.status}){await _refusal_detail(resp)}")
             async for raw in resp.content:
                 line = raw.decode("utf-8", "replace").strip()
                 if not line.startswith("data:"):

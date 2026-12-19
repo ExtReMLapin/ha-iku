@@ -28,7 +28,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, LOGGER
-from .voice_web import SESSION_LIFETIME_DAYS, VoiceWebError, get_voice_web
+from .voice_web import SESSION_LIFETIME_DAYS, VoiceWebError, get_voice_web, session_key
 
 ARCHIVE_DIR = "claude_conversations"
 # Names of the conversations this plugin creates ("Maison jj/mm" was the first, French, name).
@@ -305,7 +305,8 @@ async def async_set_web_session(hass: HomeAssistant, raw: str) -> None:
     if status != 200:
         raise SessionError("cookie_refused", f"claude.ai refused this session (HTTP {status}); nothing was changed")
     await web.async_load_cookie()
-    await web.async_save_cookie(cookie, web.expires if cookie == web.cookie() else None)
+    same = session_key(cookie) == session_key(web.cookie())
+    await web.async_save_cookie(cookie, web.expires if same else None)
     web.reset_session()
     persistent_notification.async_dismiss(hass, NOTIFICATION_ID)
     LOGGER.info("The claude.ai website session was renewed")
