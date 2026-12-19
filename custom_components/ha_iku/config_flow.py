@@ -112,26 +112,46 @@ class _ModelVoiceSteps:
     _asked: dict[str, Any]
     _models: list[dict[str, Any]]
 
+    def _match_model(self, typed: str) -> str | None:
+        """The id of the model that was picked or typed: its id, its name, or a name that is unique."""
+        text = str(typed).strip().lower()
+        if text.startswith("default"):
+            return "default"
+        for model in self._models:
+            if text in (model["id"].lower(), model["name"].lower()):
+                return model["id"]
+        found = [m["id"] for m in self._models if text and text in m["name"].lower()]
+        return found[0] if len(found) == 1 else None
+
     async def _async_settings(self, user_input: dict[str, Any] | None, step_id: str):
         settings = await async_load_settings(self.hass)
         self._models = await async_account_models(self.hass)
+        errors: dict[str, str] = {}
         if user_input is not None:
-            self._asked = dict(user_input)
-            chosen = user_input[CONF_MODEL]
-            if chosen != (settings.get("model") or "default") and chosen != "default" and tier(chosen) != "light":
-                return await self.async_step_confirm_model()
-            return await self._apply(self._asked)
-        models = [
-            selector.SelectOptionDict(value="default", label=f"Default ({name_of(self._models, DEFAULT_MODEL)})"),
-            *(selector.SelectOptionDict(value=m["id"], label=m["name"]) for m in self._models),
-        ]
+            chosen = self._match_model(user_input[CONF_MODEL])
+            if chosen is None:
+                errors[CONF_MODEL] = "unknown_model"
+            if user_input[CONF_VOICE] not in ALL_VOICES:
+                errors[CONF_VOICE] = "unknown_voice"
+            if not errors:
+                self._asked = {**user_input, CONF_MODEL: chosen}
+                if chosen != (settings.get("model") or "default") and chosen != "default" and tier(chosen) != "light":
+                    return await self.async_step_confirm_model()
+                return await self._apply(self._asked)
+        default_label = f"Default ({name_of(self._models, DEFAULT_MODEL)})"
+        models = [default_label, *(m["name"] for m in self._models)]
+        shown = name_of(self._models, settings["model"]) if settings.get("model") else default_label
         schema = vol.Schema(
             {
-                vol.Required(CONF_MODEL, default=settings.get("model") or "default"): selector.SelectSelector(
-                    selector.SelectSelectorConfig(options=models, mode=selector.SelectSelectorMode.DROPDOWN)
+                vol.Required(CONF_MODEL, default=shown): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=models, mode=selector.SelectSelectorMode.DROPDOWN, custom_value=True
+                    )
                 ),
                 vol.Required(CONF_VOICE, default=settings["voice"]): selector.SelectSelector(
-                    selector.SelectSelectorConfig(options=list(ALL_VOICES), mode=selector.SelectSelectorMode.DROPDOWN)
+                    selector.SelectSelectorConfig(
+                        options=list(ALL_VOICES), mode=selector.SelectSelectorMode.DROPDOWN, custom_value=True
+                    )
                 ),
                 vol.Required(CONF_SPEED, default=settings["speed"]): selector.NumberSelector(
                     selector.NumberSelectorConfig(min=0.7, max=1.5, step=0.05, mode=selector.NumberSelectorMode.SLIDER)
@@ -141,7 +161,8 @@ class _ModelVoiceSteps:
         served = self.hass.data.get(DATA_SEEN)
         return self.async_show_form(
             step_id=step_id,
-            data_schema=schema,
+            data_schema=self.add_suggested_values_to_schema(schema, user_input),
+            errors=errors,
             description_placeholders={
                 "current": name_of(self._models, current_model(self.hass)),
                 "served": f" ({served})" if served else "",

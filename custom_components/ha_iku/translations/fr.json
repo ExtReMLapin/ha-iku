@@ -39,7 +39,7 @@
     "step": {
       "init": {
         "title": "Modèle et voix",
-        "description": "Répond actuellement : **{current}**{served}.\\n\\nQuel modèle Claude répond, et comment il parle. Haiku est le choix par défaut : rapide et léger pour ton abonnement. Les modèles plus lourds (Opus, Fable, Mythos) l'épuisent plus vite et peuvent répondre un peu plus tard. Un changement fait à la voix apparaît aussi ici.",
+        "description": "Répond actuellement : **{current}**{served}.\n\nQuel modèle Claude répond, et comment il parle. Haiku est le choix par défaut : rapide et léger pour ton abonnement. Les modèles plus lourds (Opus, Fable, Mythos) l'épuisent plus vite et peuvent répondre un peu plus tard. Un changement fait à la voix apparaît aussi ici.",
         "data": {
           "model": "Modèle Claude",
           "voice": "Voix",
@@ -48,11 +48,15 @@
       },
       "confirm_model": {
         "title": "Un modèle lourd",
-        "description": "**{model}**\\n\\n{notice}\\n\\nTu veux l'utiliser pour la maison ?",
+        "description": "**{model}**\n\n{notice}\n\nTu veux l'utiliser pour la maison ?",
         "data": {
           "confirm": "Oui, l'utiliser"
         }
       }
+    },
+    "error": {
+      "unknown_model": "Aucun modèle ne correspond. Tape quelques lettres (par exemple Sonnet) et choisis dans la liste.",
+      "unknown_voice": "Aucune voix de ce nom. Tape quelques lettres et choisis dans la liste."
     }
   },
   "config_subentries": {
@@ -60,7 +64,7 @@
       "step": {
         "reconfigure": {
           "title": "Modèle et voix",
-          "description": "Répond actuellement : **{current}**{served}.\\n\\nQuel modèle Claude répond, et comment il parle. Haiku est le choix par défaut : rapide et léger pour ton abonnement. Les modèles plus lourds (Opus, Fable, Mythos) l'épuisent plus vite et peuvent répondre un peu plus tard. Un changement fait à la voix apparaît aussi ici.",
+          "description": "Répond actuellement : **{current}**{served}.\n\nQuel modèle Claude répond, et comment il parle. Haiku est le choix par défaut : rapide et léger pour ton abonnement. Les modèles plus lourds (Opus, Fable, Mythos) l'épuisent plus vite et peuvent répondre un peu plus tard. Un changement fait à la voix apparaît aussi ici.",
           "data": {
             "model": "Modèle Claude",
             "voice": "Voix",
@@ -69,7 +73,7 @@
         },
         "confirm_model": {
           "title": "Un modèle lourd",
-          "description": "**{model}**\\n\\n{notice}\\n\\nTu veux l'utiliser pour la maison ?",
+          "description": "**{model}**\n\n{notice}\n\nTu veux l'utiliser pour la maison ?",
           "data": {
             "confirm": "Oui, l'utiliser"
           }
@@ -89,6 +93,10 @@
       "abort": {
         "entry_not_loaded": "Impossible d'ajouter un agent tant que la configuration est désactivée.",
         "reconfigure_successful": "Réglages enregistrés."
+      },
+      "error": {
+        "unknown_model": "Aucun modèle ne correspond. Tape quelques lettres (par exemple Sonnet) et choisis dans la liste.",
+        "unknown_voice": "Aucune voix de ce nom. Tape quelques lettres et choisis dans la liste."
       }
     }
   }
