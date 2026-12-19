@@ -2,11 +2,17 @@
   "config": {
     "step": {
       "user": {
-        "title": "Claude voice mode",
-        "description": "**Where to find the cookie**\n\n1. Open [claude.ai](https://claude.ai) in a browser where you are signed in.\n2. Press **F12** to open the developer tools.\n3. Open the **Application** tab (Chrome, Edge) or **Storage** (Firefox).\n4. In the left menu: **Cookies**, then **https://claude.ai**.\n5. Click the **sessionKey** row and copy its **Value** (the long text at the bottom).\n6. Paste it in the field below.\n\nIt is tested on claude.ai first, kept in Home Assistant's private storage and never shown again. Do not share it: it gives access to your whole Claude account.",
+        "title": "Connect your Claude account",
+        "description": "This integration uses your claude.ai subscription: it needs the cookie of your session.\n\n**Where to find the cookie**\n\n1. Open [claude.ai](https://claude.ai) in a browser where you are signed in.\n2. Press **F12** to open the developer tools.\n3. Open the **Application** tab (Chrome, Edge) or **Storage** (Firefox).\n4. In the left menu: **Cookies**, then **https://claude.ai**.\n5. Click the **sessionKey** row and copy its **Value** (the long text at the bottom).\n6. Paste it in the field below.\n\nIt is tested on claude.ai first, kept in Home Assistant's private storage and never shown again. Do not share it: it gives access to your whole Claude account.",
         "data": {
-          "name": "Name",
-          "cookie": "sessionKey cookie"
+          "name": "Integration name",
+          "cookie": "sessionKey cookie",
+          "create_assistant": "Create the “Claude” assistant and make it the default"
+        },
+        "data_description": {
+          "name": "The name shown in the list of integrations. You can leave it as it is.",
+          "cookie": "The value of the claude.ai sessionKey cookie (steps above).",
+          "create_assistant": "Creates the Assist assistant that uses Claude's speech recognition, conversation agent and text-to-speech, in the language of the house. Untick to do it by hand."
         }
       },
       "reauth_confirm": {

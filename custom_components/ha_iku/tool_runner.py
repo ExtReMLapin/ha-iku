@@ -8,6 +8,42 @@ from homeassistant.core import HomeAssistant
 
 from .const import LOGGER
 
+# The device list shows "Name (also: alias, alias)". Claude sometimes copies the whole line
+# as the name, which matches nothing: keep the first name only.
+_ALIAS_SUFFIX = " (also: "
+
+
+def _failure_text(hass: HomeAssistant, name: str, args: dict[str, Any], err: Exception) -> str:
+    """What Claude is told when a tool raised: enough to correct itself once, like a coding agent.
+
+    A name that matches nothing comes with the names that exist. Any other error is shown
+    in short, and Claude may change what it asked once before it gives up.
+    """
+    from homeassistant.helpers import intent
+
+    from .voice_tools import suggestions
+
+    reason = str(err).strip().splitlines()[0][:200] if str(err).strip() else type(err).__name__
+    if isinstance(err, intent.IntentError):
+        return (
+            f"Not done: {reason}.{suggestions(hass, args)} Use one of these exact names (without any "
+            "'(also: ...)' part) and try again once; if it still fails, say you could not."
+        )
+    return (
+        f"Not done: the action failed ({reason}). If a different name, room or value could work, "
+        "correct it and try once more; otherwise say briefly that you could not."
+    )
+
+
+def clean_device_names(args: dict[str, Any]) -> dict[str, Any]:
+    """Drop the "(also: ...)" part that was copied from the device list into a name."""
+    fixed = dict(args)
+    for key in ("name", "area", "floor"):
+        value = fixed.get(key)
+        if isinstance(value, str) and _ALIAS_SUFFIX in value:
+            fixed[key] = value.split(_ALIAS_SUFFIX, 1)[0].strip()
+    return fixed
+
 
 async def async_execute_tool(
     hass: HomeAssistant,
@@ -66,7 +102,7 @@ async def async_execute_tool(
         else:
             real = tool_names.get(name, name)
             short = real.split("__")[-1]
-            args, refused = guard_generic_call(hass, short, args)
+            args, refused = guard_generic_call(hass, short, clean_device_names(args))
             if refused:
                 text = refused
             else:
@@ -97,11 +133,7 @@ async def async_execute_tool(
                     text = compact_result(hass, name, result, args)
     except Exception as err:  # noqa: BLE001 - tell Claude, who can explain or retry
         LOGGER.warning("Tool %s failed: %s", name, err, exc_info=True)
-        text, is_error = (
-            "Not done: a technical error stopped the action. Say so briefly, without details, "
-            "and do not insist.",
-            True,
-        )
+        text, is_error = _failure_text(hass, name, args, err), True
     LOGGER.debug("Tool %s(%s) -> %s", name, args, text[:300])
     text = await identity.async_stamp(hass, turn_id, llm_context, text[:5900])
     return text[:6000], is_error

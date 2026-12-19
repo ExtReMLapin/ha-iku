@@ -7,7 +7,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 
-from .const import LEGACY_ENTRY_KEYS, LOGGER
+from .const import CONF_CREATE_ASSISTANT, LEGACY_ENTRY_KEYS, LOGGER
 
 PLATFORMS = (Platform.CONVERSATION, Platform.SELECT, Platform.STT, Platform.TTS)
 
@@ -38,6 +38,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: HaIkuEntry) -> bool:
     entry.async_on_unload(register_tool_apis(hass, entry))
     entry.async_on_unload(access.async_register_confirmer(hass, phone_confirm.confirmer(hass)))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    if entry.data.get(CONF_CREATE_ASSISTANT):
+        from .assistant import async_create_assistant
+
+        # Before the update listener below exists, so that clearing the flag does not reload the entry.
+        if await async_create_assistant(hass, entry):
+            kept = {key: value for key, value in entry.data.items() if key != CONF_CREATE_ASSISTANT}
+            hass.config_entries.async_update_entry(entry, data=kept)
     entry.async_on_unload(entry.add_update_listener(_reload_on_change))
     return True
 

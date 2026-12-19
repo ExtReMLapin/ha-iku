@@ -333,12 +333,34 @@ def build_tools(api: Any) -> tuple[list[dict[str, Any]], dict[str, str]]:
 # ---------------------------------------------------------------- the home overview
 
 
-def match_name(hass: HomeAssistant, entity_id: str) -> str:
-    """The name Home Assistant's matcher accepts: the registry name when there is one
-    (the friendly name of the state then adds the device name in front, which is refused)."""
+def match_names(hass: HomeAssistant, entity_id: str) -> list[str]:
+    """Every name Home Assistant's matcher accepts for this entity, the first one is the main one.
+
+    Once an entity has aliases, only the aliases are accepted: its own name is no longer matched.
+    Home Assistant computes the list itself, so it is asked, not rebuilt.
+    """
     entry = er.async_get(hass).async_get(entity_id)
     state = hass.states.get(entity_id)
-    return (entry.name if entry and entry.name else None) or (state.name if state else entity_id)
+    names: list[str] = []
+    if state is not None and hasattr(er, "async_get_entity_aliases"):
+        try:
+            if entry is None:
+                names = [state.name.strip()]
+            else:
+                names = er.async_get_entity_aliases(hass, entry, allow_empty=False)
+        except Exception:  # noqa: BLE001 - an unusual registry entry: fall back below
+            names = []
+    names = [n for n in names if isinstance(n, str) and n]
+    if names:
+        return names
+    # Older Home Assistant: the registry name when there is one (the friendly name of the
+    # state adds the device name in front, which is refused).
+    return [(entry.name if entry and entry.name else None) or (state.name if state else entity_id)]
+
+
+def match_name(hass: HomeAssistant, entity_id: str) -> str:
+    """The main name Home Assistant's matcher accepts for the entity."""
+    return match_names(hass, entity_id)[0]
 
 
 def _entity_area(entity: er.RegistryEntry | None, devices: dr.DeviceRegistry) -> str | None:
@@ -364,14 +386,14 @@ def home_overview(hass: HomeAssistant) -> str:
             continue
         entry = entities.async_get(state.entity_id)
         area = areas.async_get_area(_entity_area(entry, devices) or "")
-        label = match_name(hass, state.entity_id)
-        aliases = sorted(a for a in (entry.aliases if entry else ()) if isinstance(a, str))
-        if aliases:
-            label += " (also: " + ", ".join(aliases) + ")"
+        names = match_names(hass, state.entity_id)
+        label = names[0]
+        if len(names) > 1:
+            label += " (also: " + ", ".join(names[1:]) + ")"
         by_area.setdefault(area.name if area else "No room", []).append(f"{label} [{domain}]")
     if not by_area:
         return "No device is exposed to the assistant yet."
-    lines = ["Devices by room (states and readings: get_state):"]
+    lines = ["Devices by room (states and readings: get_state). Use the name before \"(also: ...)\" when you call a tool:"]
     for area_name in sorted(by_area, key=lambda a: (a == "No room", a)):
         lines.append(f"- {area_name}: " + "; ".join(sorted(by_area[area_name])))
     return "\n".join(lines)

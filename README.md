@@ -6,7 +6,7 @@ Why: a usual voice setup glues three separate parts together (speech-to-text, a 
 
 Unofficial: it uses your claude.ai website session, not a documented API, so it can break when claude.ai changes.
 
-Install: from your Home Assistant `config` folder, run the command below, restart Home Assistant, then add the "HA-Iku" integration and paste your claude.ai `sessionKey` cookie (the form explains where to find it).
+Install: from your Home Assistant `config` folder, run the command below, restart Home Assistant, then add the "HA-Iku" integration and paste your claude.ai `sessionKey` cookie (the form explains where to find it). A direct link to the form: `<your Home Assistant address>/config/integrations/dashboard/add?domain=ha_iku`.
 
 ```
 curl -L https://github.com/ExtReMLapin/ha-iku/archive/refs/heads/main.tar.gz | tar xz --strip-components=2 -C custom_components ha-iku-main/custom_components/ha_iku
@@ -104,7 +104,9 @@ The integration does not recognise voices. It offers a socket for a separate pro
 
 ## Setup
 
-Add the "HA-Iku" integration. The form asks for the value of your claude.ai `sessionKey` cookie. In a browser where you are signed in to claude.ai, open the developer tools (F12), then Application (Chrome, Edge) or Storage (Firefox), then Cookies, `https://claude.ai`, and copy the value of `sessionKey`. The form checks it against claude.ai, then keeps it in the private storage of Home Assistant. It is never shown again. Then select the three Claude entities in an Assist pipeline.
+Add the "HA-Iku" integration. The form asks for the value of your claude.ai `sessionKey` cookie. In a browser where you are signed in to claude.ai, open the developer tools (F12), then Application (Chrome, Edge) or Storage (Firefox), then Cookies, `https://claude.ai`, and copy the value of `sessionKey`. The form checks it against claude.ai, then keeps it in the private storage of Home Assistant. It is never shown again. The form also has a box, ticked by default: "Create the Claude assistant and make it the default". It creates an Assist assistant named `Claude` on the three entities, in the language of your Home Assistant, with the matching voice, and with "prefer local commands" off (Claude does the understanding). Untick it to build the pipeline yourself (Settings, Voice assistants, Add assistant) and select the three Claude entities in it. A notification then says where to change the model.
+
+To talk to it with a browser microphone, Home Assistant must be reached over HTTPS (or from `localhost`): browsers refuse the microphone on plain `http://` addresses. Typing in the Assist window works everywhere.
 
 When the session ends, Home Assistant asks for a new cookie. About ten days before the estimated end, a notification asks you to renew it from the integration's Reconfigure menu.
 

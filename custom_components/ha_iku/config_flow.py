@@ -19,7 +19,7 @@ from homeassistant.const import CONF_NAME
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
-from .const import DOMAIN
+from .const import CONF_CREATE_ASSISTANT, DOMAIN
 from .models import DATA_SEEN, DEFAULT_MODEL, async_account_models, current_model, name_of, tier, warning
 from .tts import async_load_settings, async_set_voice
 from .voice_tts import ALL_VOICES
@@ -68,10 +68,11 @@ class HaIkuConfigFlow(ConfigFlow, domain=DOMAIN):
             }
             return self.async_create_entry(
                 title=str(user_input.get(CONF_NAME) or ENTRY_NAME),
-                data={},
+                data={CONF_CREATE_ASSISTANT: bool(user_input.get(CONF_CREATE_ASSISTANT, True))},
                 subentries=[first_agent],
             )
         schema = _name_schema(ENTRY_NAME).extend(COOKIE_SCHEMA.schema)
+        schema = schema.extend({vol.Optional(CONF_CREATE_ASSISTANT, default=True): bool})
         return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
 
     async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
