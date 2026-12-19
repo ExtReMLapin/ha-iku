@@ -3,14 +3,36 @@
     "step": {
       "user": {
         "title": "Claude voice mode",
-        "description": "Nothing to sign in to here. After adding the integration, give it your claude.ai website session with the `ha_iku.set_web_session` service (see the documentation).",
+        "description": "**Where to find the cookie**\n\n1. Open [claude.ai](https://claude.ai) in a browser where you are signed in.\n2. Press **F12** to open the developer tools.\n3. Open the **Application** tab (Chrome, Edge) or **Storage** (Firefox).\n4. In the left menu: **Cookies**, then **https://claude.ai**.\n5. Click the **sessionKey** row and copy its **Value** (the long text at the bottom).\n6. Paste it in the field below.\n\nIt is tested on claude.ai first, kept in Home Assistant's private storage and never shown again. Do not share it: it gives access to your whole Claude account.",
         "data": {
-          "name": "Name"
+          "name": "Name",
+          "cookie": "sessionKey cookie"
+        }
+      },
+      "reauth_confirm": {
+        "title": "The claude.ai session has ended",
+        "description": "**Where to find the cookie**\n\n1. Open [claude.ai](https://claude.ai) in a browser where you are signed in.\n2. Press **F12** to open the developer tools.\n3. Open the **Application** tab (Chrome, Edge) or **Storage** (Firefox).\n4. In the left menu: **Cookies**, then **https://claude.ai**.\n5. Click the **sessionKey** row and copy its **Value** (the long text at the bottom).\n6. Paste it in the field below.\n\nIt is tested on claude.ai first, kept in Home Assistant's private storage and never shown again. Do not share it: it gives access to your whole Claude account.",
+        "data": {
+          "cookie": "sessionKey cookie"
+        }
+      },
+      "reconfigure": {
+        "title": "New claude.ai session",
+        "description": "**Where to find the cookie**\n\n1. Open [claude.ai](https://claude.ai) in a browser where you are signed in.\n2. Press **F12** to open the developer tools.\n3. Open the **Application** tab (Chrome, Edge) or **Storage** (Firefox).\n4. In the left menu: **Cookies**, then **https://claude.ai**.\n5. Click the **sessionKey** row and copy its **Value** (the long text at the bottom).\n6. Paste it in the field below.\n\nIt is tested on claude.ai first, kept in Home Assistant's private storage and never shown again. Do not share it: it gives access to your whole Claude account.",
+        "data": {
+          "cookie": "sessionKey cookie"
         }
       }
     },
+    "error": {
+      "cookie_format": "Not recognised: paste the value of the sessionKey cookie.",
+      "cookie_refused": "claude.ai refused this session: it may have ended, copy a fresh one.",
+      "cannot_connect": "claude.ai could not be reached."
+    },
     "abort": {
-      "single_instance_allowed": "Already configured. Only one entry is possible."
+      "single_instance_allowed": "Already configured. Only one entry is possible.",
+      "reauth_successful": "The new session works.",
+      "reconfigure_successful": "The new session works."
     }
   },
   "config_subentries": {

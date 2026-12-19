@@ -18,7 +18,7 @@ import hashlib
 import json
 import os
 import re
-import threading
+import contextlib
 import time
 from email.utils import parsedate_to_datetime
 import uuid
@@ -29,6 +29,7 @@ import aiohttp
 
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from . import identity
@@ -36,7 +37,11 @@ from .const import DOMAIN, LOGGER
 
 DATA_WEB = f"{DOMAIN}_voice_web"
 
+# Drop-box: a file with this name in the configuration folder is imported, then deleted.
 COOKIE_FILE = "claude_web_session.txt"
+EXPIRY_FILE = "claude_web_session.expires"
+# The website session lasts about this many days.
+SESSION_LIFETIME_DAYS = 28
 BASE = "https://claude.ai"
 WS_BASE = "wss://claude.ai"
 USER_AGENT = (
@@ -68,9 +73,6 @@ PROJECT_DESCRIPTION = "Voice conversations of the Home Assistant pod. Filed and 
 CONVERSATION_NAME = "HA voice"
 USE_PROJECT = True
 
-
-
-_COOKIE_LOCK = threading.Lock()
 
 
 def _cookie_expiry(morsel: Any) -> float | None:
@@ -106,9 +108,12 @@ class VoiceWeb:
 
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
+        self._store = Store(hass, 1, f"{DOMAIN}.session", private=True)
         self._cookie: str | None = None
-        self._cookie_mtime = 0.0
-        self._cookie_checked = 0.0
+        self._expires: float | None = None
+        self._saved = 0.0
+        self._loaded = False
+        self._dropbox_checked = 0.0
         self.org: str | None = None
         self._conv: str | None = None
         self._conv_used = 0.0
@@ -122,30 +127,81 @@ class VoiceWeb:
     # -- the website session -------------------------------------------------
 
     def cookie(self) -> str | None:
-        """Return the website cookie header, re-read whenever the file changes."""
-        if self._cookie is not None and time.monotonic() - self._cookie_checked < 5.0:
-            return self._cookie
-        path = self.hass.config.path(COOKIE_FILE)
-        self._cookie_checked = time.monotonic()
-        try:
-            mtime = os.path.getmtime(path)
-        except OSError:
-            self._cookie = None
-            return None
-        if self._cookie is None or mtime != self._cookie_mtime:
-            with open(path, encoding="utf-8") as handle:
-                self._cookie = handle.read().strip() or None
-            self._cookie_mtime = mtime
+        """The cookie header of the website session (call ``async_load_cookie`` first)."""
         return self._cookie
 
+    @property
+    def expires(self) -> float | None:
+        return self._expires
+
+    def session_days_left(self) -> float | None:
+        """Days before the session ends: the real date when the website gave it, else an estimate."""
+        if self._cookie is None:
+            return None
+        if self._expires:
+            return (self._expires - time.time()) / 86400
+        if self._saved:
+            return SESSION_LIFETIME_DAYS - (time.time() - self._saved) / 86400
+        return None
+
     async def async_load_cookie(self) -> None:
-        """Read the cookie file outside the event loop."""
-        await self.hass.async_add_executor_job(self.cookie)
+        """Load the session from Home Assistant's private storage, and take any dropped file."""
+        if not self._loaded:
+            stored = await self._store.async_load() or {}
+            self._cookie = stored.get("cookie") or None
+            self._expires = stored.get("expires")
+            self._saved = stored.get("saved") or 0.0
+            self._loaded = True
+        now = time.monotonic()
+        if now - self._dropbox_checked > 30.0:
+            self._dropbox_checked = now
+            await self._async_take_dropbox()
+
+    async def async_save_cookie(self, cookie: str, expires: float | None = None) -> None:
+        self._cookie, self._expires, self._saved, self._loaded = cookie, expires, time.time(), True
+        await self._store.async_save({"cookie": cookie, "expires": expires, "saved": self._saved})
+
+    async def _async_take_dropbox(self) -> None:
+        """Import, then delete, a cookie file left in the configuration folder.
+
+        A script may leave one there, and so did the first versions. The cookie then lives only
+        in the private storage, never in a loose file.
+        """
+        path = self.hass.config.path(COOKIE_FILE)
+        expiry_path = self.hass.config.path(EXPIRY_FILE)
+
+        def _read() -> tuple[str, float | None] | None:
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    text = handle.read().strip()
+            except OSError:
+                return None
+            try:
+                with open(expiry_path, encoding="utf-8") as handle:
+                    expires = float(handle.read().strip())
+            except (OSError, ValueError):
+                expires = None
+            return text, expires
+
+        def _remove() -> None:
+            for name in (path, expiry_path):
+                with contextlib.suppress(OSError):
+                    os.remove(name)
+
+        found = await self.hass.async_add_executor_job(_read)
+        if found is None:
+            return
+        text, expires = found
+        if text and text != self._cookie:
+            await self.async_save_cookie(text, expires)
+            self.reset_session()
+            LOGGER.info("Took the website session from %s and deleted that file", COOKIE_FILE)
+        await self.hass.async_add_executor_job(_remove)
 
     def headers(self) -> dict[str, str]:
         cookie = self.cookie()
         if not cookie:
-            raise VoiceWebError(f"No website session: {COOKIE_FILE} is missing or empty")
+            raise VoiceWebError("No website session: give the claude.ai cookie in the integration's Reconfigure menu")
         return {
             "Cookie": cookie,
             "User-Agent": USER_AGENT,
@@ -178,45 +234,30 @@ class VoiceWeb:
     async def _async_keep_new_cookies(self, resp: aiohttp.ClientResponse) -> None:
         """Keep the cookies the website sends back, as a browser does.
 
-        The website may renew the session cookie, or the ones that go with it, in any
-        answer. Only cookies we already hold are updated, and only to a new value; nothing
-        is ever removed, and no value is logged.
+        Only cookies we already hold are updated, and only to a new value; nothing is ever
+        removed, and no value is logged.
         """
+        if not self._cookie:
+            return
         fresh = {name: morsel for name, morsel in resp.cookies.items() if morsel.value}
-        if fresh:
-            await self.hass.async_add_executor_job(self._merge_cookies, fresh)
-
-    def _merge_cookies(self, fresh: dict[str, Any]) -> None:
-        path = self.hass.config.path(COOKIE_FILE)
-        with _COOKIE_LOCK:
-            try:
-                with open(path, encoding="utf-8") as handle:
-                    header = handle.read().strip()
-            except OSError:
-                return
-            pairs = [part.strip().split("=", 1) for part in header.split(";") if "=" in part]
-            known = {name: i for i, (name, _value) in enumerate(pairs)}
-            changed = []
-            for name, morsel in fresh.items():
-                if name in known and pairs[known[name]][1] != morsel.value:
-                    pairs[known[name]][1] = morsel.value
-                    changed.append(name)
-            if not changed:
-                return
-            temp = path + ".tmp"
-            with open(temp, "w", encoding="utf-8") as handle:
-                handle.write("; ".join(f"{n}={v}" for n, v in pairs))
-            os.replace(temp, path)
-            self._cookie = None
-            self._cookie_checked = 0.0
-            if "sessionKey" in changed:
-                expires = _cookie_expiry(fresh["sessionKey"])
-                if expires:
-                    with open(self.hass.config.path("claude_web_session.expires"), "w", encoding="utf-8") as handle:
-                        handle.write(str(int(expires)))
-                LOGGER.info("claude.ai renewed the website session (new end date %s)", time.strftime("%Y-%m-%d", time.localtime(expires)) if expires else "unknown")
-            else:
-                LOGGER.debug("claude.ai refreshed %d cookie(s)", len(changed))
+        pairs = [part.strip().split("=", 1) for part in self._cookie.split(";") if "=" in part]
+        known = {name: i for i, (name, _value) in enumerate(pairs)}
+        changed = []
+        for name, morsel in fresh.items():
+            if name in known and pairs[known[name]][1] != morsel.value:
+                pairs[known[name]][1] = morsel.value
+                changed.append(name)
+        if not changed:
+            return
+        expires = self._expires
+        if "sessionKey" in changed:
+            expires = _cookie_expiry(fresh["sessionKey"])
+        await self.async_save_cookie("; ".join(f"{n}={v}" for n, v in pairs), expires)
+        if "sessionKey" in changed:
+            end = time.strftime("%Y-%m-%d", time.localtime(expires)) if expires else "unknown"
+            LOGGER.info("claude.ai renewed the website session (new end date %s)", end)
+        else:
+            LOGGER.debug("claude.ai refreshed %d cookie(s)", len(changed))
 
     async def async_probe(self, cookie: str) -> int:
         """Return the HTTP status of the website when it is given this cookie."""
@@ -331,8 +372,6 @@ class VoiceWeb:
         """Forget what depends on the previous cookie."""
         self.project = None
         self._instructions_digest = None
-        self._cookie = None
-        self._cookie_checked = 0.0
         self.org = None
         self._conv = None
 

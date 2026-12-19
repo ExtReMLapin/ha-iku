@@ -28,7 +28,8 @@ set_web_session:
   name: Renew the claude.ai website session
   description: >-
     Give a new claude.ai session (the value of the sessionKey cookie, or the whole Cookie
-    header). It is checked against claude.ai first and nothing changes if it is refused.
+    header) without opening the integration's Reconfigure menu, for a script. It is checked
+    against claude.ai first and nothing changes if it is refused.
   fields:
     cookie:
       name: Cookie

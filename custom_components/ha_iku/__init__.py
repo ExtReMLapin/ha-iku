@@ -5,6 +5,7 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 
 from .const import LEGACY_ENTRY_KEYS, LOGGER
 
@@ -23,11 +24,16 @@ def _drop_legacy_keys(hass: HomeAssistant, entry: HaIkuEntry) -> None:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: HaIkuEntry) -> bool:
-    """Everything goes through the claude.ai website session (a cookie kept in the
-    configuration folder, see the ``set_web_session`` service)."""
+    """Everything goes through the claude.ai website session: its cookie is asked for in the
+    integration's forms and kept in Home Assistant's private storage."""
     from . import access, phone_confirm
     from .api import register_tool_apis
+    from .voice_web import get_voice_web
 
+    web = get_voice_web(hass)
+    await web.async_load_cookie()
+    if web.cookie() is None:
+        raise ConfigEntryAuthFailed("No claude.ai session yet")
     _drop_legacy_keys(hass, entry)
     entry.async_on_unload(register_tool_apis(hass, entry))
     entry.async_on_unload(access.async_register_confirmer(hass, phone_confirm.confirmer(hass)))

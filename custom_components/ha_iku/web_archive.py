@@ -17,6 +17,7 @@ import re
 import time
 from typing import Any
 
+import aiohttp
 import voluptuous as vol
 
 from homeassistant.components import persistent_notification
@@ -27,13 +28,12 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, LOGGER
-from .voice_web import COOKIE_FILE, VoiceWebError, get_voice_web
+from .voice_web import SESSION_LIFETIME_DAYS, VoiceWebError, get_voice_web
 
 ARCHIVE_DIR = "claude_conversations"
 # Names of the conversations this plugin creates ("Maison jj/mm" was the first, French, name).
 # A digit must follow so that nobody else's conversation is ever filed or archived by mistake.
 POD_CONVERSATION = re.compile(r"^(HA voice|Maison) \d")
-SESSION_LIFETIME_DAYS = 28
 SESSION_WARNING_DAYS = 18
 ARCHIVE_DELAY = 3.0
 # A conversation is archived on claude.ai this long after its last turn.
@@ -244,59 +244,45 @@ async def async_tidy(hass: HomeAssistant, limit: int = 200) -> tuple[int, int]:
 # ------------------------------------------------------------------ session
 
 
-EXPIRY_FILE = "claude_web_session.expires"
+class SessionError(ServiceValidationError):
+    """A cookie that cannot be used; ``code`` is the key of the message shown in the form."""
 
-
-def _session_days_left(hass: HomeAssistant) -> float | None:
-    """Days before the website session ends: the real date when the resync script saved it,
-    otherwise 28 days after the cookie file was last written."""
-    try:
-        with open(hass.config.path(EXPIRY_FILE), encoding="utf-8") as handle:
-            return (float(handle.read().strip()) - time.time()) / 86400
-    except (OSError, ValueError):
-        pass
-    try:
-        age = (time.time() - os.path.getmtime(hass.config.path(COOKIE_FILE))) / 86400
-    except OSError:
-        return None
-    return SESSION_LIFETIME_DAYS - age
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @callback
-def async_notify_session_problem(
-    hass: HomeAssistant, expired: bool, left_days: float | None = None
-) -> None:
-    """Tell the person, once in a while, that the website session needs renewing."""
+def async_notify_session_problem(hass: HomeAssistant, expired: bool, left_days: float | None = None) -> None:
+    """Ask for a new cookie, once in a while: the sign-in prompt of the integration, or a note."""
     web = get_voice_web(hass)
     now = time.monotonic()
     if now - web.last_session_notice < 6 * 3600:
         return
     web.last_session_notice = now
     if expired:
-        message = (
-            "The claude.ai website session has expired: Claude's voice no longer works. "
-            "Log in again with the resync script (resync_claude_login) or paste a new cookie "
-            "into the ha_iku.set_web_session service."
-        )
-    else:
-        left = max(0, round(left_days or 0))
-        message = (
-            f"The claude.ai website session expires in about {left} day(s). "
-            "Renew it with the resync_claude_login script or the "
-            "ha_iku.set_web_session service."
-        )
+        for entry in hass.config_entries.async_entries(DOMAIN):
+            entry.async_start_reauth(hass)
+        return
+    left = max(0, round(left_days or 0))
     persistent_notification.async_create(
-        hass, message, title="Claude: website session", notification_id=NOTIFICATION_ID
+        hass,
+        f"The claude.ai website session ends in about {left} day(s). Give a new cookie in the "
+        "integration's Reconfigure menu (Settings, Devices & services).",
+        title="Claude: website session",
+        notification_id=NOTIFICATION_ID,
     )
 
 
 async def async_check_session_age(hass: HomeAssistant) -> None:
-    left = await hass.async_add_executor_job(_session_days_left, hass)
+    web = get_voice_web(hass)
+    await web.async_load_cookie()
+    left = web.session_days_left()
     if left is not None and left <= SESSION_LIFETIME_DAYS - SESSION_WARNING_DAYS:
         async_notify_session_problem(hass, expired=left <= 0, left_days=left)
 
 
-def _normalize_cookie(raw: str) -> str:
+def normalize_cookie(raw: str) -> str:
     """Accept a full Cookie header, a ``sessionKey=...`` pair, or the bare session key."""
     text = raw.strip().strip('"').strip()
     if text.lower().startswith("cookie:"):
@@ -305,36 +291,21 @@ def _normalize_cookie(raw: str) -> str:
         return text
     if re.fullmatch(r"[A-Za-z0-9_\-]{20,}", text):
         return f"sessionKey={text}"
-    raise ServiceValidationError("Cookie not recognised: expected the sessionKey value or the whole Cookie header")
+    raise SessionError("cookie_format", "Cookie not recognised: expected the sessionKey value or the whole Cookie header")
 
 
 async def async_set_web_session(hass: HomeAssistant, raw: str) -> None:
-    """Check a new website cookie, then keep it as the session."""
-    cookie = _normalize_cookie(raw)
+    """Check a new website cookie against claude.ai, then keep it as the session."""
+    cookie = normalize_cookie(raw)
     web = get_voice_web(hass)
-    status = await web.async_probe(cookie)
+    try:
+        status = await web.async_probe(cookie)
+    except (aiohttp.ClientError, TimeoutError) as err:
+        raise SessionError("cannot_connect", f"claude.ai could not be reached: {err}") from err
     if status != 200:
-        raise ServiceValidationError(f"claude.ai refused this session (HTTP {status}); nothing was changed")
-    path = hass.config.path(COOKIE_FILE)
-
-    def _save() -> None:
-        try:
-            with open(path, encoding="utf-8") as handle:
-                unchanged = handle.read().strip() == cookie
-        except OSError:
-            unchanged = False
-        temp = path + ".tmp"
-        with open(temp, "w", encoding="utf-8") as handle:
-            handle.write(cookie)
-        os.replace(temp, path)
-        if not unchanged:
-            try:
-                # The expiry date of the previous cookie no longer applies.
-                os.remove(hass.config.path(EXPIRY_FILE))
-            except OSError:
-                pass
-
-    await hass.async_add_executor_job(_save)
+        raise SessionError("cookie_refused", f"claude.ai refused this session (HTTP {status}); nothing was changed")
+    await web.async_load_cookie()
+    await web.async_save_cookie(cookie, web.expires if cookie == web.cookie() else None)
     web.reset_session()
     persistent_notification.async_dismiss(hass, NOTIFICATION_ID)
     LOGGER.info("The claude.ai website session was renewed")

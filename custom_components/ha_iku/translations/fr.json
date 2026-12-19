@@ -1,0 +1,38 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Mode vocal de Claude",
+        "description": "**Où trouver le cookie**\n\n1. Ouvre [claude.ai](https://claude.ai) dans un navigateur où tu es connecté.\n2. Appuie sur **F12** pour ouvrir les outils de développement.\n3. Ouvre l'onglet **Application** (Chrome, Edge) ou **Stockage** (Firefox).\n4. Dans le menu de gauche : **Cookies**, puis **https://claude.ai**.\n5. Clique sur la ligne **sessionKey** et copie sa **Valeur** (le long texte en bas).\n6. Colle-la dans le champ ci-dessous.\n\nElle est d'abord testée auprès de claude.ai, gardée dans le stockage privé de Home Assistant et jamais réaffichée. Ne la partage pas : elle donne accès à tout ton compte Claude.",
+        "data": {
+          "name": "Nom",
+          "cookie": "Cookie sessionKey"
+        }
+      },
+      "reauth_confirm": {
+        "title": "La session claude.ai est terminée",
+        "description": "**Où trouver le cookie**\n\n1. Ouvre [claude.ai](https://claude.ai) dans un navigateur où tu es connecté.\n2. Appuie sur **F12** pour ouvrir les outils de développement.\n3. Ouvre l'onglet **Application** (Chrome, Edge) ou **Stockage** (Firefox).\n4. Dans le menu de gauche : **Cookies**, puis **https://claude.ai**.\n5. Clique sur la ligne **sessionKey** et copie sa **Valeur** (le long texte en bas).\n6. Colle-la dans le champ ci-dessous.\n\nElle est d'abord testée auprès de claude.ai, gardée dans le stockage privé de Home Assistant et jamais réaffichée. Ne la partage pas : elle donne accès à tout ton compte Claude.",
+        "data": {
+          "cookie": "Cookie sessionKey"
+        }
+      },
+      "reconfigure": {
+        "title": "Nouvelle session claude.ai",
+        "description": "**Où trouver le cookie**\n\n1. Ouvre [claude.ai](https://claude.ai) dans un navigateur où tu es connecté.\n2. Appuie sur **F12** pour ouvrir les outils de développement.\n3. Ouvre l'onglet **Application** (Chrome, Edge) ou **Stockage** (Firefox).\n4. Dans le menu de gauche : **Cookies**, puis **https://claude.ai**.\n5. Clique sur la ligne **sessionKey** et copie sa **Valeur** (le long texte en bas).\n6. Colle-la dans le champ ci-dessous.\n\nElle est d'abord testée auprès de claude.ai, gardée dans le stockage privé de Home Assistant et jamais réaffichée. Ne la partage pas : elle donne accès à tout ton compte Claude.",
+        "data": {
+          "cookie": "Cookie sessionKey"
+        }
+      }
+    },
+    "error": {
+      "cookie_format": "Non reconnu : colle la valeur du cookie sessionKey.",
+      "cookie_refused": "claude.ai a refusé cette session : elle a peut-être expiré, copie-en une neuve.",
+      "cannot_connect": "Impossible de joindre claude.ai."
+    },
+    "abort": {
+      "single_instance_allowed": "Déjà configuré. Une seule entrée est possible.",
+      "reauth_successful": "La nouvelle session fonctionne.",
+      "reconfigure_successful": "La nouvelle session fonctionne."
+    }
+  }
+}
