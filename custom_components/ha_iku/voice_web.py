@@ -374,8 +374,11 @@ class VoiceWeb:
             )
         return await llm.async_get_api(self.hass, api_ids, llm_context)
 
-    async def async_sync_instructions(self, api: Any) -> None:
+    async def async_sync_instructions(self, api: Any) -> bool:
         """Keep the instructions of the claude.ai project in step with the home.
+
+        Returns True when new instructions were sent. A conversation that is already open keeps
+        the instructions it began with, so the caller starts a new one in that case.
 
         The voice session takes no system prompt, but it follows the instructions of its
         project: they carry the persona and the overview of areas and devices.
@@ -385,18 +388,19 @@ class VoiceWeb:
         text = instructions(self.hass)
         digest = hashlib.sha256(text.encode()).hexdigest()
         if digest == self._instructions_digest:
-            return
+            return False
         project = await self.async_project()
         if not project:
-            return
+            return False
         org = await self.async_org()
         status, _ = await self._request(
             "PUT", f"/api/organizations/{org}/projects/{project}", {"prompt_template": text}
         )
         if status < 300:
             self._instructions_digest = digest
-        else:
-            LOGGER.warning("Could not update the project instructions (HTTP %s)", status)
+            return True
+        LOGGER.warning("Could not update the project instructions (HTTP %s)", status)
+        return False
 
     def reset_session(self) -> None:
         """Forget what depends on the previous cookie."""
@@ -432,7 +436,16 @@ class VoiceWeb:
         now = time.monotonic()
         from . import timers
 
-        stale = now - self._conv_used > CONVERSATION_TTL and not timers.pinned(self.hass, self._conv)
+        pinned = timers.pinned(self.hass, self._conv)
+        stale = now - self._conv_used > CONVERSATION_TTL and not pinned
+        if self._conv is not None and not stale and api is not None and not pinned:
+            # A renamed device or a new alias: the open conversation still has the old names.
+            try:
+                if await self.async_sync_instructions(api):
+                    LOGGER.info("The home changed: starting a new Claude conversation with the new names")
+                    stale = True
+            except VoiceWebError:
+                pass
         if self._conv is None or stale:
             conv = str(uuid.uuid4())
             name = f"{CONVERSATION_NAME} " + dt_util.now().strftime("%Y-%m-%d %H:%M")
