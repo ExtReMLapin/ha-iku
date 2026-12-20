@@ -2,6 +2,10 @@
 
 Claude as the whole brain of your Home Assistant voice assistant, through your claude.ai subscription: it listens (its own speech recognition), thinks, remembers the conversation, answers in its own voice, and controls your home with real tool calls.
 
+> **Status: of limited use today.** This project started from the idea that voice assistants were still dim: a good language model behind a speaker was something you had to build yourself. It should have been released almost a year ago, before language models were built into the commercial assistants. Today that gap is mostly closed, and for most people a speaker with a built-in assistant is simpler, supported and about the same price. It is published anyway, in case someone wants to play with it, learn from it, or build on it. Read "What works and what does not" below before you start.
+>
+> **It uses Claude's own speech-to-text and text-to-speech, from end to end.** The audio of your voice goes to the voice mode of claude.ai, which transcribes it, answers and speaks the answer. There is no local or third-party speech engine in the chain, and no separate language model to tune.
+
 Why: a usual voice setup glues three separate parts together (speech-to-text, a language model, text-to-speech). Here all three are Claude's, in one session, so there is nothing to tune between them, and no API key to pay for. On the author's test bench, with generated speech, the reply sound started about a second after the end of the sentence (not measured on a Raspberry Pi or in a real room). You also get Internet access, timers, the choice of the Claude model by voice or in the interface, and per-tool access levels with phone confirmation.
 
 Unofficial: it uses your claude.ai website session, not a documented API, so it can break when claude.ai changes.
