@@ -17,7 +17,7 @@ Everything below is in `custom_components/ha_iku/`.
 - `__init__.py`: entry setup. Loads the cookie (raises reauth if there is none), registers the tools API and the phone confirmer, forwards to the four platforms (conversation, select, stt, tts), reloads on entry change. Removes legacy sign-in keys from the entry.
 - `const.py`: `DOMAIN`, `LOGGER`, legacy entry keys.
 - `config_flow.py`: the form (name + `sessionKey` cookie), reauth, reconfigure, the conversation subentry, and the options menu (model, voice, speed, with a confirmation step and warning for heavy models; it reads and writes the same saved settings as `tts.async_set_voice`). One entry only.
-- `web_archive.py`: cookie parsing and checking (`normalize_cookie`, `async_set_web_session`), session-age warnings, Markdown export of conversations to `claude_conversations/`, archiving on claude.ai, the services `set_web_session` and `archive_conversations`, a daily tidy.
+- `web_archive.py`: cookie parsing and checking (`normalize_cookie`, `async_set_web_session`), session-age warnings, archiving old conversations on claude.ai, the services `set_web_session` and `archive_conversations`, a daily tidy. Nothing about a conversation is written on the Home Assistant host (no transcript, no Markdown export).
 - `voice_web.py`: the core. `VoiceWeb` holds the cookie (private `Store`), the organisation, the current claude.ai conversation, the claude.ai project, and the hand-off between the three Assist stages. `VoiceTurn` is one spoken turn: WebSocket to claude.ai, microphone feed, frame and SSE parsing, tool execution, watchdog.
 - `stt.py`: speech-to-text entity. Opens a `VoiceTurn`, pumps the audio into it, waits for the transcript, hands the turn over.
 - `conversation.py`: conversation entity. Claims the voice turn whose transcript it receives and streams its text and tool calls into the chat log. Any other text becomes a typed turn. Also handles the end of a timer.
@@ -26,13 +26,21 @@ Everything below is in `custom_components/ha_iku/`.
 - `voice_service.py`: the language list of the voice service.
 - `text_turn.py`: a typed turn. Posts to the `/completion` route of the conversation, reads the SSE stream, runs tools, posts results, returns the final text.
 - `voice_tools.py`: what Claude sees. Allowed Home Assistant tools and the names Claude sees, our own tool specs (`lock`, `cover`, `turn_off_everything`, `manage_timers`), the persona text, the home overview, result formatting, the guard that keeps `turn_on`/`turn_off` away from locks and covers, `CONFIRM_ACCESS`.
-- `tool_runner.py`: `async_execute_tool`, shared by voice and typed turns. Runs the access check, dispatches to the right tool, stamps the speaker line, truncates the result.
+- `tool_runner.py`: `async_execute_tool`, shared by voice and typed turns. Runs `preflight.run` once, dispatches to the right tool, stamps the speaker line, marks outside text (`untrusted`), truncates the result. It also counts the failures of a turn (three attempts, `count_attempt`) and rewrites the `RETRY_MARK` of a failed result into where the turn stands; a tool that raises gets the reason and the valid names (`_failure_text`).
+- `verify.py`: after HassTurnOn, HassTurnOff and HassLightSet, reads the state back (waits up to 2 s for a slow device) and either appends `State now: ...` or turns the result into a failure. Do not say "done" without it.
+- `assistant.py`: creates the `Claude` Assist assistant once, when the add form's box was ticked (called from `async_setup_entry`, before the update listener exists).
 - `extra_tools.py`: `get_forecast`, `send_notification`, and the history tools narrowed to exposed entities.
 - `api.py`: the `llm.API` registered per conversation agent: Assist's tools + `who_is_home` + the history tools.
 - `timers.py`: timers tagged `[timer <id>]`, linked to the claude.ai conversation that set them; listing, cancelling, the prompt used when one ends, the announcement.
 - `models.py`: the account's model list (read from claude.ai, cached 6 h), model resolution, warnings, the `set_model` tool and its two-turn confirmation for heavy models.
 - `select.py`: the model selector entity.
-- `access.py`: the rule check (`claude_access.yaml`, levels, people) and the confirmer socket.
+- `access.py`: the rule check (`claude_access.yaml`, levels, people) and the confirmer socket. It fails closed (see the contract below).
+- `preflight.py`: the one check before every tool, an ordered list of named steps: `known_tool`, `normalize`, `exposure`, `capabilities`, `limits`, `origin`, `rejudge`, `access`, `confirmation`. Add a rule as a step here, not as a guard in a tool.
+- `capabilities.py`: THE table of what can be done with each Home Assistant domain (inventory tag, tools, state read-back, snapshot, sweep, entrance, `automatic` refusal, spoken words). Unknown domain = read only. Never write a list of domains in another module: add a row here.
+- `inventory.py`: the home as Claude is told it, generated from the table by size tier (full, grouped, rooms); `find_devices.py` is the live lookup tool for a big home.
+- `turn_origin.py`: human or automatic origin of a turn (a timer that wakes Claude, a schedule being replayed), refusals for automatic turns, and the two-turn confirmations tied to a conversation (`manage_schedules`, `set_model`).
+- `recurrence.py`: `manage_schedules` (create, list, cancel). Structured records in a private `Store`, replayed by the plugin itself through `async_execute_tool`: no request to claude.ai. Whitelist, limits, Repairs after three failures. `timer_extras.py`: absolute time (`at`) and persistence of timers; `timer_controls.py`: add time, pause, resume (option, needs hardware).
+- `verify.py`, `valve_tool.py` (the `valve` tool), `unsupported.py` (clean refusals: alarm, climate, vacuum...), `binary_sensors.py` (spoken state), `candidates.py` (ranked candidates when a name is doubtful; lists, never picks), `last_target.py` (journal of the last five actions per conversation, snapshot for "put it back"), `textnorm.py` (one name normalisation for tools and access rules), `untrusted.py` (marks outside text as data), `tool_order.py` (tools that change something run in order), `turn_registry.py` (spoken turns between two stages), `outage.py`, `stt_fallback.py`, `usage_alerts.py` (say it when claude.ai is unreachable or refuses), `context_wait.py` (wait for the satellite context, 2 s by default), `satellite_ctx.py` (room as information, one conversation per satellite: options, off by default, need hardware).
 - `identity.py`: the identity provider socket and its three optional tools.
 - `phone_confirm.py`: the built-in confirmer, a notification with Allow/Refuse on `notify.mobile_app_*`.
 - `schema_compat.py`: re-exports `probatio.to_openapi` for tool schemas.
@@ -53,17 +61,19 @@ A turn is dropped by a watchdog after 90 s.
 
 ## Flow of a typed turn
 
-`conversation.py` finds no pending voice turn and calls `text_turn.async_text_turn`: get or create the conversation, build the tools, POST the prompt to `/completion` with the tools, parse the SSE stream, and for each client tool call run `async_execute_tool` and POST the result while the stream is open. Text said before a tool call is discarded. The final text is the answer. The whole turn has a 120 s limit. A typed turn has no `turn_id`, so there is no speaker. A timer that ends arrives as text starting with `[timer <id>]`. `conversation.py` retrieves the record, wakes Claude in the conversation that set it (a new one if that one is gone), and announces the answer on the satellite.
+`conversation.py` finds no pending voice turn and calls `text_turn.async_text_turn`: get or create the conversation, build the tools, POST the prompt to `/completion` with the tools, parse the SSE stream, and for each client tool call run `async_execute_tool` and POST the result while the stream is open. Text said before a tool call is discarded. The final text is the answer. The whole turn has a 120 s limit. A typed turn has no `turn_id`, so there is no speaker. A timer that ends arrives as text starting with `[timer <id>]`: that turn is marked AUTOMATIC (`turn_origin`) and can neither open anything, nor confirm, nor create a schedule. `conversation.py` retrieves the record, wakes Claude in the conversation that set it (a new one if that one is gone), and announces the answer on the satellite.
 
 ## Conventions
 
 - Tool names are the ones Claude sees (plain verbs: `turn_on`, `lock`, `cover`, `set_timer`, `set_model`, `get_state`...), not Home Assistant's. The mapping is `TOOL_NAMES` in `voice_tools.py`. Access rules, the identity provider and the logs use the Claude-facing names. The real Home Assistant name is in the `names` map built by `build_tools`.
 - A Home Assistant tool is sent to Claude only if it is in `ALLOWED_TOOLS` (or is an exposed script `script__*`). To offer a new one, add it there and give it a name and a description in `TOOL_NAMES`.
 - Behaviour lives in tool names, descriptions and results, not in the prompt. Keep `VOICE_PERSONA` short.
-- Domain is `ha_iku`. Events: `ha_iku_voice_turn`, `ha_iku_timer_finished`, `ha_iku_access`. Home Assistant data keys are prefixed `ha_iku_`.
+- Domain is `ha_iku`. Events: `ha_iku_voice_turn` (timings only, never the text), `ha_iku_timer_finished` (no text), `ha_iku_access`. Home Assistant data keys are prefixed `ha_iku_`.
 - Code, comments, tool texts, persona and documentation are in English. Claude replies in the user's language. User-visible strings of the config flow go through `strings.json` and `translations/`.
 - A tool result that is a failure starts with "Not done:" and says what to do next. A success usually starts with "Done". Results are capped at 6000 characters.
-- Only entities exposed to Assist (`async_should_expose(hass, "conversation", ...)`) may be reached.
+- Only entities exposed to Assist may be reached: judge it with `async_get_should_expose` (it does not store anything) and only for ids that exist in `hass.states`.
+- Design rule of the owner: fix a problem by design (a table, a general rule), not by a patch for one case. A hand-written list of domains or devices is a smell. The code may list candidates, it never chooses a device for the model.
+- Transcripts are never written on the host and never put in events or INFO logs.
 - No secret in the code, logs, tests, commit messages or documentation.
 
 ## Identity and authorization contract
@@ -82,13 +92,13 @@ An identity provider is any object registered with `identity.async_register_prov
 
 Rules file `claude_access.yaml` (Home Assistant config folder, reloaded on change):
 
-- `level: everyone | identified | confirmed`, optional `when: {arg: value}` (all must match as strings), optional `people: [names]` (case-insensitive).
-- `identified` and `people` need a provider. Without one they are not enforced. This is deliberate, and documented.
-- `confirmed` calls the registered confirmer. `phone_confirm.py` registers one at setup. The confirmer returns `True` for yes. Anything else (`False` or a sentence) means no.
+- `level: everyone | identified | confirmed`, optional `when: {arg: value}` (text or list of texts, case and small words ignored, names compared with `textnorm`, areas by registry id; an empty or absent argument means the rule applies), optional `people: [names]` (case-insensitive). The rule is judged again on the narrowed form of the request (`rejudge`), e.g. `cover position` > 0 counts as `open`.
+- The file fails closed: an unknown level means `confirmed`; an invalid file keeps the last valid rules (with one notification), and with none only reads, locking and closing pass; `identified`/`people` without a provider and `confirmed` without a confirmer REFUSE ("no way to approve this right now").
+- `confirmed` calls the registered confirmer. `phone_confirm.py` registers one at setup. The confirmer returns `True` for yes. Anything else (`False` or a sentence) means no. A refusal is remembered 60 s for the same request, origin and turn; more than 6 requests a minute pause one origin (service `reset_approvals`).
 
 Meaning of a refusal: a refusal is "Not done: <reason>", followed by `ONLY_THIS_REQUEST` (all of them except "could not be identified in time", which only asks the user to repeat). That sentence is needed: without it, Claude remembers the refusal and refuses again, without calling the tool, when someone else speaks. Keep it on every new refusal text.
 
-`CONFIRM_ACCESS` in `voice_tools.py` is a separate, off-by-default protection: opening or unlocking needs the same order again in a later turn. `models.set_model` uses the same idea for heavy models: the same request must come in a later turn within 3 minutes.
+An AUTOMATIC turn (timer wake-up, schedule replay) never unlocks, opens or runs what the table marks `automatic` refused. `CONFIRM_ACCESS` in `voice_tools.py` is a separate, off-by-default protection: opening or unlocking needs the same order again in a later turn. `models.set_model` uses the same idea for heavy models: the same request must come in a later turn within 3 minutes.
 
 ## Security rules, never to break
 
@@ -100,6 +110,9 @@ Meaning of a refusal: a refusal is "Not done: <reason>", followed by `ONLY_THIS_
 - A new tool that reaches an entrance (lock, gate, garage, valve) must go through the access check and fire `ha_iku_access`, like `lock` and `cover`.
 
 ## Known traps
+
+- Once an entity has aliases, Home Assistant matches ONLY the aliases (its own name is dropped). Ask `entity_registry.async_get_entity_aliases` for the accepted names; never rebuild them (`voice_tools.match_names`).
+- A claude.ai conversation keeps the project instructions it began with. When the home's names change, `voice_web.async_conversation` opens a new conversation (updating the project alone has no effect on an open one).
 
 - About 15 seconds per tool: the voice session of claude.ai abandons a tool that has not answered by then (measured on a bench, the turn ended with an apology). Nothing in the code enforces it. Keep every tool fast. This is why `phone_confirm.CONFIRM_TIMEOUT` is 12 s.
 - `turn_id` must be passed to `async_execute_tool` for voice turns. It is the key for the identity cache and for the speaker line. Without it a spoken turn looks like typed text: no speaker, `identified` rules refuse. Typed turns pass `turn_key` instead, used only by `set_model` to tell one typed turn from the next. `token` is another per-turn value, used by `lock` and `cover` for the spoken confirmation.

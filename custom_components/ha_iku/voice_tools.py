@@ -13,10 +13,10 @@ prompt): the model answers in the language the user speaks.
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import json
-import re
 import time
-import unicodedata
 from typing import Any
 
 import yaml
@@ -26,10 +26,15 @@ from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
-from . import identity
+from . import binary_sensors, capabilities, identity, last_target, untrusted
+from .candidates import TOOL_DOMAINS, format_candidates, rank_entities
 from .const import LOGGER, RETRY_MARK
 from .extra_tools import EXTRA_NAMES, EXTRA_SPECS
+from .find_devices import FIND_HINT, FIND_SPEC, FIND_TOOL, find_devices  # noqa: F401 - run by tool_runner
 from .models import MODEL_SPEC, MODEL_TOOL
+from .recurrence import SCHEDULES_SPEC, SCHEDULES_TOOL
+from .unsupported import check_unsupported
+from .valve_tool import VALVE_TOOL, make_valve_spec, valve_tool  # noqa: F401 - valve_tool is run by tool_runner
 
 # The tools of the Home Assistant agent that make sense to a voice pod, by their full
 # Home Assistant name. A tool only listed here is sent to Claude: add one when a real
@@ -61,12 +66,13 @@ ALLOWED_TOOLS = frozenset(
     }
 )
 
-ACCESS_DOMAINS = frozenset({"lock", "cover", "valve"})
+# The domains that are entrances, and the ones turn_on / turn_off may act on: the capabilities table.
+ACCESS_DOMAINS = capabilities.ACCESS_DOMAINS
 # Only used when CONFIRM_ACCESS is on: a cover moves freely only when Home Assistant says it is
 # shutter-like; a gate, a garage, a door, or a cover without any class asks for a spoken yes.
 HARMLESS_COVER_CLASSES = frozenset({"awning", "blind", "curtain", "damper", "shade", "shutter"})
 # What turn_on / turn_off may act on (never a lock or a cover).
-PLAIN_DOMAINS = ["light", "switch", "fan", "media_player", "scene", "script", "humidifier", "vacuum"]
+PLAIN_DOMAINS = capabilities.PLAIN_DOMAINS
 
 # Ask for a spoken "yes" (in a LATER turn) before unlocking or opening an access. Off: the home
 # does what it is told. Turn it on to protect against a television or a web page giving orders.
@@ -76,7 +82,7 @@ SWITCH_OFF_ALL = "turn_off_everything"
 LOCK_TOOL = "lock"
 COVER_TOOL = "cover"
 TIMERS_TOOL = "manage_timers"
-OWN_TOOLS = frozenset({SWITCH_OFF_ALL, LOCK_TOOL, COVER_TOOL, TIMERS_TOOL, MODEL_TOOL}) | EXTRA_NAMES
+OWN_TOOLS = frozenset({SWITCH_OFF_ALL, LOCK_TOOL, COVER_TOOL, VALVE_TOOL, TIMERS_TOOL, MODEL_TOOL, FIND_TOOL, SCHEDULES_TOOL}) | EXTRA_NAMES
 
 # Home Assistant's own delayed-command tool, shown to Claude as set_timer.
 SCHEDULE_TOOL = "intent__schedule_command"
@@ -86,6 +92,16 @@ SCHEDULE_SCHEMA = {
         "hours": {"type": "integer", "description": "Delay, hours."},
         "minutes": {"type": "integer", "description": "Delay, minutes."},
         "seconds": {"type": "integer", "description": "Delay, seconds."},
+        "at": {
+            "type": "string",
+            "description": (
+                "Instead of a delay: the time of day when it must happen, 24-hour HH:MM in the "
+                "home's time zone, for example \"23:00\" or \"07:30\". If that time has already "
+                "passed today it means tomorrow. For another day give the full date and time, "
+                "for example \"2026-12-25T07:30\" (get_datetime tells today's date). Never give "
+                "it together with hours, minutes or seconds."
+            ),
+        },
         "command": {
             "type": "string",
             "description": (
@@ -125,10 +141,12 @@ _CONFIRM = "" if not CONFIRM_ACCESS else (
 SWITCH_OFF_ALL_SPEC = {
     "name": SWITCH_OFF_ALL,
     "description": (
-        "Turn off every light that is on in the home at once, except in the rooms to spare. By "
-        "default lights only; set include_media to also pause playing media players, "
-        "include_plugs to also turn off plugs and switches. Never touches heating, locks or "
-        "covers. Use it for \"turn everything off\", \"everything off except the kitchen\"."
+        "Turn off every light that is on in the home at once, except in the rooms to spare. Set "
+        "include_media to also pause playing media players, include_plugs to also turn off plugs and "
+        "switches, include_appliances to also turn off fans and humidifiers (only when the user wants "
+        "them off too: a ventilation or a humidifier may have to keep running). Never touches heating, "
+        "locks or covers. The answer says what is still on. Use it for \"turn everything off\", "
+        "\"everything off except the kitchen\"."
     ),
     "input_schema": {
         "type": "object",
@@ -140,6 +158,7 @@ SWITCH_OFF_ALL_SPEC = {
             },
             "include_media": {"type": "boolean", "description": "Also pause playing media players."},
             "include_plugs": {"type": "boolean", "description": "Also turn off plugs and switches."},
+            "include_appliances": {"type": "boolean", "description": "Also turn off fans and humidifiers."},
         },
     },
 }
@@ -178,6 +197,8 @@ COVER_SPEC = {
     },
 }
 
+VALVE_SPEC = make_valve_spec(_CONFIRM)
+
 # What Claude sees of the Home Assistant tools: a plain verb and a short description.
 # Home Assistant name -> (name for Claude, description or None to keep Home Assistant's).
 TOOL_NAMES: dict[str, tuple[str, str | None]] = {
@@ -200,7 +221,8 @@ TOOL_NAMES: dict[str, tuple[str, str | None]] = {
         "Set a timer, a reminder or a delayed task. When the time is up you are woken up in this "
         "same conversation, with your own words as the instruction, and you can then use any "
         "tool (check a sensor, search the web, turn something off) before speaking. Give the "
-        "delay, and in command what to do then.",
+        "delay, and in command what to do then. Not for something that repeats (every evening, "
+        "every Monday) nor for a plain device action at a set time: manage_schedules does those.",
     ),
     "HassLightSet": ("set_light", "Set a light's brightness (percent, 0-100) and/or color. Give name, or area with domain."),
     "HassClimateSetTemperature": ("set_thermostat", "Set the target temperature of a thermostat or air conditioner."),
@@ -214,7 +236,8 @@ TOOL_NAMES: dict[str, tuple[str, str | None]] = {
     "GetLiveContext": (
         "get_state",
         "Read the current state of devices and sensors: on or off, temperatures, readings, what "
-        "is playing. Use it for any question about the state of the home.",
+        "is playing. Use it for any question about the state of the home, and to see what you did "
+        "lately (state before each action) when asked to put things back.",
     ),
     "GetDateTime": ("get_datetime", "Get the current date and time. Call it every time the user asks."),
     "todo__get_items": ("read_list", "Read the items of a list (shopping, tasks)."),
@@ -267,21 +290,9 @@ _CONFIRM_RULE = (
     "the tool again as soon as the user agrees."
 )
 
-# Domains described in the overview of the home (the other ones are read with get_state).
-OVERVIEW_DOMAINS = (
-    "light", "switch", "cover", "climate", "fan", "media_player", "lock", "vacuum",
-    "humidifier", "scene", "script", "todo", "calendar", "person", "water_heater", "sensor",
-)
-
-_STOPWORDS = {
-    "the", "a", "an", "le", "la", "les", "l", "du", "de", "des", "d", "un", "une", "au", "aux",
-    "mon", "ma", "mes", "el", "los", "las", "der", "die", "das",
-}
-
-
-def _norm(text: str | None) -> str:
-    text = unicodedata.normalize("NFKD", text or "")
-    return re.sub(r"[^a-z0-9]+", " ", "".join(c for c in text if not unicodedata.combining(c)).lower()).strip()
+# One normalisation of names for the tools and for the access rules (textnorm.py).
+from .textnorm import norm as _norm  # noqa: E402
+from .textnorm import tokens as _tokens  # noqa: E402
 
 
 def short_name(name: str) -> str:
@@ -290,8 +301,11 @@ def short_name(name: str) -> str:
     return rest if sep and rest[:1] in "HG" else name
 
 
-def build_tools(api: Any) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """Return (specs for claude.ai, name shown to Claude -> real Home Assistant tool name)."""
+def build_tools(api: Any, room: str | None = None) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Return (specs for claude.ai, name shown to Claude -> real Home Assistant tool name).
+
+    ``room`` is the sentence that says where the request comes from (option of satellite_ctx).
+    """
     from .schema_compat import schema_to_openapi
 
     unsupported = {"oneOf", "anyOf", "allOf"}
@@ -323,10 +337,15 @@ def build_tools(api: Any) -> tuple[list[dict[str, Any]], dict[str, str]]:
                 },
             }
         specs.append({"name": shown, "description": description or tool.description or "", "input_schema": schema})
-    specs.extend([SWITCH_OFF_ALL_SPEC, LOCK_SPEC, COVER_SPEC, TIMERS_SPEC, MODEL_SPEC, *EXTRA_SPECS])
+    specs.extend(
+        [SWITCH_OFF_ALL_SPEC, LOCK_SPEC, COVER_SPEC, VALVE_SPEC, TIMERS_SPEC, SCHEDULES_SPEC, MODEL_SPEC, FIND_SPEC, *EXTRA_SPECS]
+    )
     hass = getattr(getattr(api, "api", None), "hass", None)
     if hass is not None:
         specs.extend(identity.provider_specs(hass))
+        from .satellite_ctx import adapt_specs
+
+        specs = adapt_specs(hass, specs, room)  # what the options of the satellite add (nothing when off)
     return specs, names
 
 
@@ -373,30 +392,13 @@ def _entity_area(entity: er.RegistryEntry | None, devices: dr.DeviceRegistry) ->
 
 
 def home_overview(hass: HomeAssistant) -> str:
-    """Areas and actionable devices, compactly, for the instructions of the project."""
-    from homeassistant.components.homeassistant.exposed_entities import async_should_expose
+    """The devices exposed to Assist and what can be done with each, for the instructions of the project.
 
-    areas = ar.async_get(hass)
-    entities = er.async_get(hass)
-    devices = dr.async_get(hass)
-    by_area: dict[str, list[str]] = {}
-    for state in hass.states.async_all():
-        domain = state.entity_id.split(".")[0]
-        if domain not in OVERVIEW_DOMAINS or not async_should_expose(hass, "conversation", state.entity_id):
-            continue
-        entry = entities.async_get(state.entity_id)
-        area = areas.async_get_area(_entity_area(entry, devices) or "")
-        names = match_names(hass, state.entity_id)
-        label = names[0]
-        if len(names) > 1:
-            label += " (also: " + ", ".join(names[1:]) + ")"
-        by_area.setdefault(area.name if area else "No room", []).append(f"{label} [{domain}]")
-    if not by_area:
-        return "No device is exposed to the assistant yet."
-    lines = ["Devices by room (states and readings: get_state). Use the name before \"(also: ...)\" when you call a tool:"]
-    for area_name in sorted(by_area, key=lambda a: (a == "No room", a)):
-        lines.append(f"- {area_name}: " + "; ".join(sorted(by_area[area_name])))
-    return "\n".join(lines)
+    Generated from the capabilities table, sized by ``inventory`` (see there for the policy).
+    """
+    from .inventory import build
+
+    return build(hass)
 
 
 def instructions(hass: HomeAssistant) -> str:
@@ -414,6 +416,32 @@ def _state_name(hass: HomeAssistant, item: dict[str, Any]) -> str:
     return match_name(hass, entity_id) if hass.states.get(entity_id) else str(item.get("name", "")).strip()
 
 
+def live_reading(item: dict[str, Any]) -> str:
+    """The state and the useful attributes of one device, in a few words (get_state and find_devices)."""
+    state = str(item.get("state", ""))
+    attrs = item.get("attributes") or {}
+    untrusted.note(state)  # a state that is a sentence is outside text (it spoils the turn of a yes)
+    parts = [binary_sensors.live_state(item) or state]
+    if unit := attrs.get("unit_of_measurement"):
+        parts[0] = f"{state} {unit}"
+    for key, label in (("temperature", "setpoint"), ("current_temperature", "measured"), ("humidity", "humidity")):
+        if attrs.get(key) not in (None, ""):
+            parts.append(f"{label} {attrs[key]}")
+    for key, label in (("brightness", "brightness"), ("volume_level", "volume")):
+        try:
+            value = float(attrs[key])
+        except (KeyError, TypeError, ValueError):
+            continue
+        parts.append(f"{label} {round(value / 255 * 100) if key == 'brightness' else round(value * 100)} %")
+    for key, label in (("percentage", "speed"), ("current_position", "position")):
+        if attrs.get(key) not in (None, ""):
+            parts.append(f"{label} {attrs[key]} %")
+    if attrs.get("media_title"):
+        untrusted.note(attrs["media_title"], always=True)  # whatever it says, a title is someone else's text
+        parts.append(f"playing \"{attrs['media_title']}\"")
+    return ", ".join(parts)
+
+
 def _live_context(text: str) -> str:
     body = text.split("\n", 1)[1] if text.startswith("Live Context") and "\n" in text else text
     try:
@@ -426,27 +454,8 @@ def _live_context(text: str) -> str:
     for item in items:
         if not isinstance(item, dict):
             continue
-        state = str(item.get("state", ""))
-        attrs = item.get("attributes") or {}
-        parts = [state]
-        if unit := attrs.get("unit_of_measurement"):
-            parts[0] = f"{state} {unit}"
-        for key, label in (("temperature", "setpoint"), ("current_temperature", "measured"), ("humidity", "humidity")):
-            if attrs.get(key) not in (None, ""):
-                parts.append(f"{label} {attrs[key]}")
-        for key, label in (("brightness", "brightness"), ("volume_level", "volume")):
-            try:
-                value = float(attrs[key])
-            except (KeyError, TypeError, ValueError):
-                continue
-            parts.append(f"{label} {round(value / 255 * 100) if key == 'brightness' else round(value * 100)} %")
-        for key, label in (("percentage", "speed"), ("current_position", "position")):
-            if attrs.get(key) not in (None, ""):
-                parts.append(f"{label} {attrs[key]} %")
-        if attrs.get("media_title"):
-            parts.append(f"playing \"{attrs['media_title']}\"")
         where = f", {item['areas']}" if item.get("areas") else ""
-        lines.append(f"- {item.get('names')} ({item.get('domain')}{where}): " + ", ".join(parts))
+        lines.append(f"- {item.get('names')} ({item.get('domain')}{where}): " + live_reading(item))
     return "\n".join(lines) or "No device."
 
 
@@ -458,21 +467,32 @@ ERROR_TEXT = {
 }
 
 
-def suggestions(hass: HomeAssistant, args: dict[str, Any]) -> str:
-    """Valid names Claude can retry with, for the domains it asked about."""
+def suggestions(hass: HomeAssistant, args: dict[str, Any], tool: str | None = None) -> str:
+    """Valid names Claude can retry with, for the domains it asked about.
+
+    With a name, the devices are ranked by closeness to it, each with its room and state: Claude
+    chooses (or asks the user), the code never does. `tool` is the name Claude saw, for the
+    tools whose domain is known by their name.
+    """
     from homeassistant.components.homeassistant.exposed_entities import async_should_expose
 
-    domains = args.get("domain") or PLAIN_DOMAINS
+    domains = args.get("domain") or TOOL_DOMAINS.get(tool or "") or capabilities.generic_domains()
     if isinstance(domains, str):
         domains = [domains]
-    names = sorted(
-        match_name(hass, s.entity_id)
-        for s in hass.states.async_all()
-        if s.entity_id.split(".")[0] in domains and async_should_expose(hass, "conversation", s.entity_id)
+    found = rank_entities(
+        hass,
+        [
+            s.entity_id
+            for s in hass.states.async_all()
+            if s.entity_id.split(".")[0] in domains and async_should_expose(hass, "conversation", s.entity_id)
+        ],
+        args.get("name"),
+        args.get("area"),
     )
     text = ""
-    if names:
-        text += " Valid names: " + ", ".join(names[:12]) + "."
+    if found:
+        label = "Closest names, best first" if args.get("name") else "Valid names"
+        text += f" {label}: {format_candidates(found)}.{FIND_HINT}"
     if args.get("area"):
         text += " Rooms: " + ", ".join(sorted(a.name for a in ar.async_get(hass).async_list_areas())) + "."
     return text
@@ -493,7 +513,7 @@ def compact_result(hass: HomeAssistant, name: str, result: Any, args: dict[str, 
         if kind == "error":
             code = (result.get("data") or {}).get("code", "")
             reason = ERROR_TEXT.get(code) or "the action failed"
-            extra = suggestions(hass, args or {}) if code in ("no_valid_targets", "no_intent_match") else ""
+            extra = suggestions(hass, args or {}, name) if code in ("no_valid_targets", "no_intent_match") else ""
             return f"Not done: {reason}.{extra} {RETRY_MARK}"
         if isinstance(result.get("result"), str) and result["result"].startswith("Live Context"):
             return _live_context(result["result"])
@@ -503,8 +523,22 @@ def compact_result(hass: HomeAssistant, name: str, result: Any, args: dict[str, 
 # ----------------------------------------------------------------- the own tools
 
 
+# The flag of turn_off_everything that asks for each kind of device that is not part of "everything" by default.
+SWEEP_FLAGS = {capabilities.SWEEP_ASKED: "include_plugs", capabilities.SWEEP_APPLIANCES: "include_appliances"}
+STILL_ON_LISTED = 5
+
+
+def _still_on(names: list[str]) -> str:
+    """What the sweep left on because it was not asked for (a fan, a plug...), for Claude to say or to offer."""
+    shown = ", ".join(sorted(names)[:STILL_ON_LISTED]) + (f" and {len(names) - STILL_ON_LISTED} more" if len(names) > STILL_ON_LISTED else "")
+    return (
+        f"Still on, not part of this request: {shown}. Say so if it matters; include_plugs turns off plugs and "
+        "switches, include_appliances fans and humidifiers."
+    )
+
+
 async def switch_off_all(hass: HomeAssistant, args: dict[str, Any]) -> str:
-    """Turn off the lights (and, if asked, media and plugs), sparing the given areas."""
+    """Turn off the lights (and, if asked, plugs, fans and humidifiers, media), sparing the given areas."""
     from homeassistant.components.homeassistant.exposed_entities import async_should_expose
 
     spared = {_norm(str(p)) for p in (args.get("except_areas") or [])}
@@ -518,25 +552,37 @@ async def switch_off_all(hass: HomeAssistant, args: dict[str, Any]) -> str:
         if names & spared:
             spared_ids.add(area.id)
             unknown -= names
-    domains = ["light"] + (["switch"] if args.get("include_plugs") else [])
-    turned, kept, failed = [], [], []
-    for domain in domains:
+    # What "everything" reaches is a property of each domain in the capabilities table; the kinds the
+    # user has to ask for come with a flag of the tool.
+    # NEEDS HARDWARE TEST: with a fan and a humidifier on, "turn everything off" turns off the lights only
+    # and Claude says the fan and the humidifier are still on; "everything, the fans too" sets
+    # include_appliances (and Claude does not set it by itself).
+    asked = {kind for kind, flag in SWEEP_FLAGS.items() if args.get(flag) is True}
+    domains = capabilities.sweep_domains(asked=asked)
+    turned, kept, failed, left_on = [], [], [], []
+    for domain in capabilities.sweep_domains(asked=True):
         for state in hass.states.async_all(domain):
             if state.state != "on" or not async_should_expose(hass, "conversation", state.entity_id):
                 continue
             if _entity_area(entities.async_get(state.entity_id), devices) in spared_ids:
-                kept.append(state.name)
+                if domain in domains:
+                    kept.append(state.name)
+                continue
+            if domain not in domains:
+                left_on.append(state.name)  # not asked for: it stays on, and the answer says so
                 continue
             # One by one: a device that refuses must not hide what worked for the others.
             try:
                 await hass.services.async_call(domain, "turn_off", {"entity_id": state.entity_id}, blocking=True)
+                last_target.touch(state.entity_id)
                 turned.append(state.name)
             except Exception as err:  # noqa: BLE001
                 LOGGER.warning("switch_off_all: %s: %s", state.entity_id, err)
                 failed.append(state.name)
     paused = []
+    players = sorted(capabilities.domains_of_tool("pause_media"))  # the domains that have a pause
     if args.get("include_media"):
-        for state in hass.states.async_all("media_player"):
+        for state in [s for player in players for s in hass.states.async_all(player)]:
             entity_id = state.entity_id
             if (
                 state.state != "playing"
@@ -547,7 +593,8 @@ async def switch_off_all(hass: HomeAssistant, args: dict[str, Any]) -> str:
             if not int(state.attributes.get("supported_features", 0)) & 1:  # MediaPlayerEntityFeature.PAUSE
                 continue
             try:
-                await hass.services.async_call("media_player", "media_pause", {"entity_id": entity_id}, blocking=True)
+                await hass.services.async_call(entity_id.split(".")[0], "media_pause", {"entity_id": entity_id}, blocking=True)
+                last_target.touch(entity_id)
                 paused.append(state.name)
             except Exception as err:  # noqa: BLE001
                 LOGGER.warning("switch_off_all: %s: %s", entity_id, err)
@@ -560,6 +607,8 @@ async def switch_off_all(hass: HomeAssistant, args: dict[str, Any]) -> str:
         parts.append("WARNING, unknown room, nothing was spared for it: " + ", ".join(sorted(unknown)) + ".")
     elif spared and not kept:
         parts.append("No light was on in the spared rooms.")
+    if left_on:
+        parts.append(_still_on(left_on))
     if paused:
         parts.append(f"Paused: {', '.join(paused)}.")
     if failed:
@@ -572,10 +621,6 @@ async def switch_off_all(hass: HomeAssistant, args: dict[str, Any]) -> str:
 CONFIRM_WINDOW = 90.0
 # (entity id, action) -> (when asked, turn that asked). The answer "yes" is a later turn.
 _PENDING: dict[tuple[str, str], tuple[float, str]] = {}
-
-
-def _tokens(text: str | None) -> set[str]:
-    return {t for t in _norm(text).split() if t not in _STOPWORDS}
 
 
 def _names_of(hass: HomeAssistant, entity_id: str) -> list[str]:
@@ -643,14 +688,17 @@ def confirmation_needed(entity_id: str, action: str, turn_token: str) -> bool:
 
 
 ACCESS_EVENT = "ha_iku_access"
+# Who acts on an entrance: "voice", or "recurrence" while a scheduled action runs (set by recurrence.py).
+ACCESS_SOURCE: contextvars.ContextVar[str] = contextvars.ContextVar("access_source", default="voice")
 
 
 def _announce_access(hass: HomeAssistant, entity_id: str, action: str) -> None:
     """Leave a trace of every action on an entrance (lock, gate, garage): a log line and an
     event, so that anyone can turn it into a phone notification or an automation. The pod
     cannot tell WHO spoke, so this record is the counter-measure that costs nothing."""
-    LOGGER.info("Access action by voice: %s %s", entity_id, action)
-    hass.bus.async_fire(ACCESS_EVENT, {"entity_id": entity_id, "action": action, "source": "voice"})
+    source = ACCESS_SOURCE.get()
+    LOGGER.info("Access action by %s: %s %s", source, entity_id, action)
+    hass.bus.async_fire(ACCESS_EVENT, {"entity_id": entity_id, "action": action, "source": source})
 
 
 def _label(hass: HomeAssistant, entity_id: str) -> str:
@@ -665,29 +713,66 @@ def _awaiting(verb: str, labels: list[str]) -> str:
     )
 
 
-def _not_found(hass: HomeAssistant, kind: str, domains: set[str], wanted: str | None) -> str:
-    known = sorted(_label(hass, e) for e in find_entities(hass, domains))
-    what = f"\"{wanted}\"" if wanted else "this request"
-    return f"Not done: no {kind} matches {what}." + (
-        f" Available: {', '.join(known)}." if known else f" There is no {kind} in the home."
-    )
+def _not_found(hass: HomeAssistant, kind: str, domains: set[str], name: str | None, area: str | None = None) -> str:
+    known = rank_entities(hass, find_entities(hass, domains), name, area)
+    what = f"\"{name or area}\"" if name or area else "this request"
+    if not known:
+        return f"Not done: no {kind} matches {what}. There is no {kind} in the home."
+    label = "Closest, best first" if name else "Available"
+    return f"Not done: no {kind} matches {what}. {label}: {format_candidates(known)}.{FIND_HINT}"
 
 
 async def lock_tool(hass: HomeAssistant, args: dict[str, Any], turn_token: str) -> str:
     action = args.get("action")
     if action not in ("lock", "unlock"):
         return "Not done: the action must be lock or unlock."
-    found = find_entities(hass, {"lock"}, args.get("name"), args.get("area"))
+    domains = capabilities.domains_of_tool(LOCK_TOOL)
+    found = find_entities(hass, domains, args.get("name"), args.get("area"))
     if not found:
-        return _not_found(hass, "lock", {"lock"}, args.get("name") or args.get("area"))
+        return _not_found(hass, "lock", domains, args.get("name"), args.get("area"))
     if len(found) > 1:
-        return "Not done: several locks match: " + ", ".join(_label(hass, e) for e in found) + ". Ask which one."
+        ranked = format_candidates(rank_entities(hass, found, args.get("name"), args.get("area")))
+        return f"Not done: several locks match, closest first: {ranked}. Ask which one."
     entity_id = found[0]
     if action == "unlock" and confirmation_needed(entity_id, action, turn_token):
         return _awaiting("unlock", [_label(hass, entity_id)])
     await hass.services.async_call("lock", action, {"entity_id": entity_id}, blocking=True)
+    last_target.touch(entity_id)
     _announce_access(hass, entity_id, action)
     return f"Done: {_label(hass, entity_id)} {'locked' if action == 'lock' else 'unlocked'}."
+
+
+# The covers are moved together; past this many seconds the answer goes back to Claude anyway
+# (claude.ai drops a turn at 15 s), and the covers that are still moving are said so.
+COVER_TIMEOUT = 10.0
+_BACKGROUND_COVER_CALLS: set[asyncio.Future] = set()
+
+
+def _end_background_call(task: asyncio.Future) -> None:
+    """A move that ended after the answer: forget it, and read its error so it is not reported unread."""
+    _BACKGROUND_COVER_CALLS.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        LOGGER.warning("A cover move that was still running failed: %s", task.exception())
+
+
+def canonical_request(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    """The request in the form the access rules should also read, when the tool can say one thing two ways.
+
+    A cover moved to a ``position`` above 0 is an opening and to 0 a closing (``cover_tool`` treats it
+    that way, and so must a rule written for ``open``). Only for judging: the tool still gets the
+    request as it was asked. A request that has no other form, or that the tool will refuse anyway
+    (a position that is not a number), is returned as it is.
+
+    NEEDS HARDWARE TEST: with a real garage door and a rule ``cover: {when: {action: open}, level: confirmed}``,
+    ask by voice "open the garage to 50 %": the phone rings and shows ``action: open``.
+    """
+    if tool != COVER_TOOL or args.get("action") != "position":
+        return args
+    try:
+        position = max(0, min(100, int(args.get("position"))))
+    except (TypeError, ValueError):
+        return args
+    return {**args, "action": "open" if position > 0 else "close"}
 
 
 async def cover_tool(hass: HomeAssistant, args: dict[str, Any], turn_token: str) -> str:
@@ -701,17 +786,19 @@ async def cover_tool(hass: HomeAssistant, args: dict[str, Any], turn_token: str)
         except (TypeError, ValueError):
             return "Not done: give a position between 0 and 100."
     name, area = args.get("name"), args.get("area")
-    found = find_entities(hass, {"cover"}, name, area)
+    domains = capabilities.domains_of_tool(COVER_TOOL)
+    found = find_entities(hass, domains, name, area)
     sensitive = [e for e in found if hass.states.get(e).attributes.get("device_class") not in HARMLESS_COVER_CLASSES]
     if not name:
         # "close the shutters of the living room": never the gate or the garage unless named.
         found = [e for e in found if e not in sensitive]
     if not found:
-        return _not_found(hass, "cover", {"cover"}, name or area)
+        return _not_found(hass, "cover", domains, name, area)
     if name and len(found) > 1 and _norm(name) not in {_norm(_label(hass, e)) for e in found}:
-        return "Not done: several covers match: " + ", ".join(_label(hass, e) for e in found) + ". Ask which one."
+        ranked = format_candidates(rank_entities(hass, found, name, area))
+        return f"Not done: several covers match, closest first: {ranked}. Ask which one."
     opens = action == "open" or (action == "position" and (position or 0) > 0)
-    done, asked = [], []
+    asked, calls = [], []
     for entity_id in found:
         if opens and entity_id in sensitive and confirmation_needed(entity_id, "open", turn_token):
             asked.append(_label(hass, entity_id))
@@ -722,13 +809,43 @@ async def cover_tool(hass: HomeAssistant, args: dict[str, Any], turn_token: str)
             "position": ("set_cover_position", {"position": position}),
             "stop": ("stop_cover", {}),
         }[action]
-        await hass.services.async_call("cover", service, {"entity_id": entity_id, **data}, blocking=True)
-        if entity_id in sensitive:
-            _announce_access(hass, entity_id, action)
-        done.append(_label(hass, entity_id))
+        # All the covers move at once: "close every shutter" one by one is slower than the
+        # 15 s after which claude.ai drops the turn.
+        calls.append((entity_id, asyncio.ensure_future(
+            hass.services.async_call("cover", service, {"entity_id": entity_id, **data}, blocking=True)
+        )))
+    done, moving, failed = [], [], []
+    errors: list[BaseException] = []
+    if calls:
+        _, pending = await asyncio.wait([task for _, task in calls], timeout=COVER_TIMEOUT)
+        for task in pending:
+            # Do not cancel: the order is given, only the wait for the end of the move is over.
+            _BACKGROUND_COVER_CALLS.add(task)
+            task.add_done_callback(_end_background_call)
+        for entity_id, task in calls:
+            if task in pending:
+                moving.append(_label(hass, entity_id))
+            elif task.cancelled() or task.exception() is not None:
+                err = task.exception() if not task.cancelled() else asyncio.CancelledError()
+                errors.append(err)
+                failed.append(f"{_label(hass, entity_id)} ({str(err).strip().splitlines()[0][:100] if str(err).strip() else type(err).__name__})")
+                continue
+            else:
+                done.append(_label(hass, entity_id))
+            last_target.touch(entity_id)  # done or still moving: the order was given
+            if entity_id in sensitive:
+                _announce_access(hass, entity_id, action)
+    if errors and not done and not moving and not asked and len(failed) == len(calls):
+        raise errors[0]  # nothing worked: the usual failure text tells Claude what to correct
     parts = []
     if done:
         parts.append("Done: " + ", ".join(done) + ".")
+    if moving:
+        parts.append(
+            f"Started, not confirmed after {COVER_TIMEOUT:.0f} s (still moving): " + ", ".join(moving) + "."
+        )
+    if failed:
+        parts.append("Not done: " + ", ".join(failed) + ".")
     if asked:
         parts.append(_awaiting("open", asked))
     return " ".join(parts)
@@ -741,7 +858,7 @@ def guard_generic_call(hass: HomeAssistant, short: str, args: dict[str, Any]) ->
     domains = args.get("domain") or []
     if isinstance(domains, str):
         domains = [domains]
-    redirect = "Not done: for locks, shutters, blinds, gates and garage doors use the lock and cover tools."
+    redirect = "Not done: for locks, valves, shutters, blinds, gates and garage doors use the lock, valve and cover tools."
     if set(domains) & ACCESS_DOMAINS or args.get("device_class"):
         return args, redirect
     if not domains:
@@ -751,4 +868,5 @@ def guard_generic_call(hass: HomeAssistant, short: str, args: dict[str, Any]) ->
         else:
             # "turn on the living room" would also open the blinds of the room: plain devices only.
             args = {**args, "domain": PLAIN_DOMAINS}
-    return args, None
+    # An alarm, or a heater that cannot be switched: a short refusal instead of a failed call.
+    return check_unsupported(hass, short, args)

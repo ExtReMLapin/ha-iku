@@ -30,6 +30,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN, LOGGER
+from .voice_service import note_language
 from .voice_web import DATA_WEB, VoiceWebError, get_voice_web
 from .voice_tts import (
     ALL_VOICES,
@@ -252,7 +253,10 @@ class ClaudeTextToSpeechEntity(TextToSpeechEntity):
         a live WAV stream, so the first words are heard long before the answer ends.
         """
         web = self.hass.data.get(DATA_WEB)
-        turn = web.take_speaking() if web is not None else None
+        turn = None
+        if web is not None:
+            # With several turns at once, the text being spoken tells which one this is.
+            turn, request.message_gen = await web.async_take_speaking(request.message_gen)
         if turn is not None:
             return TTSAudioResponse("wav", self._voice_turn_audio(turn, request))
 
@@ -260,6 +264,7 @@ class ClaudeTextToSpeechEntity(TextToSpeechEntity):
         headers = await self._async_headers()
         session = async_get_clientsession(self.hass)
         language = request.language.split("-")[0]
+        note_language(language)
 
         async def _audio() -> AsyncGenerator[bytes]:
             yield streaming_wav_header()
@@ -304,6 +309,7 @@ class ClaudeTextToSpeechEntity(TextToSpeechEntity):
     ) -> TtsAudioType:
         """Synthesize ``message`` in one go and return it as a WAV file."""
         voice, speed = self._resolve_options(options)
+        note_language(language)
         headers = await self._async_headers()
         try:
             pcm = await async_synthesize(

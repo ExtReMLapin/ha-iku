@@ -65,7 +65,17 @@
           "data": {
             "model": "Claude model",
             "voice": "Voice",
-            "speed": "Speed"
+            "speed": "Speed",
+            "satellite_room": "Room of the satellite",
+            "satellite_conversations": "One Claude conversation per satellite",
+            "timer_controls": "Add time, pause and resume timers",
+            "relisten": "Let Claude reopen the microphone"
+          },
+          "data_description": {
+            "satellite_room": "Tells Claude which room a request comes from (the room of the satellite in Home Assistant), as a fact: it never picks a device for you. “In the replies” adds a line to the first tool result of a turn; “Also in the tools” adds it to the description of the tools that take a room. Off by default.",
+            "satellite_conversations": "Each satellite gets its own conversation on claude.ai, so that “turn it off” in one room is not read against what was said in another. “Automatic” separates only when there are two satellites or more. Off by default.",
+            "timer_controls": "Lets Claude add time to a timer, pause it and resume it (“add two minutes”, “pause the timer”). Off by default.",
+            "relisten": "Lets Claude ask for the microphone to reopen after its reply, without a question (a reply that ends with a question mark already does it). Off by default."
           }
         },
         "confirm_model": {
@@ -82,6 +92,12 @@
       }
     }
   },
+  "issues": {
+    "recurrence_failed": {
+      "title": "A scheduled action of Claude does not work",
+      "description": "{what}: {reason}.\n\nThis action could not be done, and a repeating one is switched off after three failures in a row. Ask Claude for the list of scheduled actions, cancel this one and create it again."
+    }
+  },
   "options": {
     "step": {
       "init": {
@@ -90,7 +106,17 @@
         "data": {
           "model": "Claude model",
           "voice": "Voice",
-          "speed": "Speed"
+          "speed": "Speed",
+          "satellite_room": "Room of the satellite",
+          "satellite_conversations": "One Claude conversation per satellite",
+          "timer_controls": "Add time, pause and resume timers",
+          "relisten": "Let Claude reopen the microphone"
+        },
+        "data_description": {
+          "satellite_room": "Tells Claude which room a request comes from (the room of the satellite in Home Assistant), as a fact: it never picks a device for you. “In the replies” adds a line to the first tool result of a turn; “Also in the tools” adds it to the description of the tools that take a room. Off by default.",
+          "satellite_conversations": "Each satellite gets its own conversation on claude.ai, so that “turn it off” in one room is not read against what was said in another. “Automatic” separates only when there are two satellites or more. Off by default.",
+          "timer_controls": "Lets Claude add time to a timer, pause it and resume it (“add two minutes”, “pause the timer”). Off by default.",
+          "relisten": "Lets Claude ask for the microphone to reopen after its reply, without a question (a reply that ends with a question mark already does it). Off by default."
         }
       },
       "confirm_model": {
@@ -104,6 +130,28 @@
     "error": {
       "unknown_model": "No model matches. Type a few letters (for example Sonnet) and pick one from the list.",
       "unknown_voice": "No voice with this name. Type a few letters and pick one from the list."
+    }
+  },
+  "selector": {
+    "satellite_room": {
+      "options": {
+        "off": "Off",
+        "result": "In the replies",
+        "tools": "Also in the tools"
+      }
+    },
+    "satellite_conversations": {
+      "options": {
+        "off": "Off",
+        "auto": "Automatic (from two satellites)",
+        "always": "Always (even with one satellite)"
+      }
+    }
+  },
+  "services": {
+    "reset_approvals": {
+      "name": "Lift the pause of the approval requests",
+      "description": "Claude pauses the phone approval requests of one kind (voice, typed, timer, schedule) for up to a minute when too many are sent. This lifts every pause at once and forgets the refusals kept, so the next request is asked again. A restart of Home Assistant does the same."
     }
   }
 }

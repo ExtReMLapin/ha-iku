@@ -19,13 +19,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
+from . import turn_origin
 from .const import DOMAIN, LOGGER
 
 DEFAULT_MODEL = "claude-haiku-5-5"
 MODEL_TOOL = "set_model"
 SIGNAL_SETTINGS = f"{DOMAIN}_settings_changed"
 DATA_MODELS = f"{DOMAIN}_models"
-DATA_PENDING = f"{DOMAIN}_model_pending"
 DATA_SEEN = f"{DOMAIN}_model_seen"
 NOTIFICATION_ID = f"{DOMAIN}_model"
 
@@ -234,13 +234,18 @@ def note_served(hass: HomeAssistant, served: str | None) -> None:
         async_dispatcher_send(hass, SIGNAL_SETTINGS)
 
 
-async def model_tool(hass: HomeAssistant, args: dict[str, Any], turn_key: str | None) -> str:
+async def model_tool(
+    hass: HomeAssistant, args: dict[str, Any], turn_key: str | None, turn: turn_origin.Turn | None = None
+) -> str:
     """The ``set_model`` tool.
 
     A light model is applied at once. A heavy one (Opus, Fable, Mythos) is refused the first
-    time with the warning; it is applied only when the same request comes again in a LATER
-    turn (a later sentence of the user, within 3 minutes), so the model cannot confirm on its
-    own, and a text found on a web page cannot switch the home to a heavy model by itself.
+    time with the warning; it is applied only when the same request comes again in the NEXT
+    human turn of the same conversation (the next sentence of the user, within 3 minutes), so
+    the model cannot confirm on its own, a timer that wakes Claude up is never that turn, and a
+    text found on a web page cannot switch the home to a heavy model by itself (``turn_origin``). With a
+    ``confirmed`` rule on ``set_model`` in ``claude_access.yaml``, the phone of a person present is the
+    yes instead: one call, nothing for the model to repeat.
     """
     from .tts import async_set_voice
 
@@ -268,20 +273,20 @@ async def model_tool(hass: HomeAssistant, args: dict[str, Any], turn_key: str | 
     note = warning(entry)
     if note:
         now = time.monotonic()
-        pending = hass.data.get(DATA_PENDING)
-        confirmed = (
-            pending and pending["model"] == target_id and pending["turn"] != turn_key
-            and now - pending["at"] < CONFIRM_WINDOW
-        )
-        if not confirmed:
-            if not (pending and pending["model"] == target_id and pending["turn"] == turn_key):
-                hass.data[DATA_PENDING] = {"model": target_id, "turn": turn_key, "at": now}
+        turn = turn or turn_origin.Turn(ident=turn_key)  # no turn given: it can ask, never confirm
+        # A ``confirmed`` rule on set_model makes the phone of a person present the yes (no second turn).
+        # NEEDS HARDWARE TEST: "use Opus" with a `confirmed` rule on set_model rings the phone once, within the
+        # 15 s of the voice session, and the model changes in that same call.
+        if not turn_origin.approved_on_phone(hass, turn, MODEL_TOOL, args) and not turn_origin.resume(
+            hass, turn, MODEL_TOOL, target_id, now, CONFIRM_WINDOW
+        ):
+            if refused := turn_origin.ask(hass, turn, MODEL_TOOL, target_id, now, CONFIRM_WINDOW):
+                return refused
             return (
                 f"Not done yet. {note} Tell the user this in your own words and ask whether they "
                 "really want it. Do not call set_model again during this answer: call it again "
                 "only after the user has said yes in a later message."
             )
-        hass.data.pop(DATA_PENDING, None)
     await async_set_voice(hass, model="default" if found == "default" else target_id)
     LOGGER.info("The model was changed to %s by voice or text", target_id)
     tail = " Say 'use the default model' to go back." if note else ""

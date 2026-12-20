@@ -40,7 +40,7 @@ set_web_session:
 
 archive_conversations:
   name: Archive the voice conversations
-  description: Export every voice conversation of the pod to Markdown files (claude_conversations folder), move it into the claude.ai project "Home Assistant voice" and archive the idle ones on claude.ai.
+  description: Move every voice conversation of the pod into the claude.ai project "Home Assistant voice" and archive the idle ones on claude.ai. Nothing is saved on the Home Assistant host.
   fields:
     limit:
       name: Limit
@@ -51,3 +51,10 @@ archive_conversations:
           min: 1
           max: 500
           mode: box
+
+reset_approvals:
+  name: Lift the pause of the approval requests
+  description: >-
+    Claude pauses the phone approval requests of one kind (voice, typed, timer, schedule) for up
+    to a minute when too many are sent. This lifts every pause at once and forgets the refusals
+    kept, so the next request is asked again. A restart of Home Assistant does the same.

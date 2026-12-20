@@ -16,7 +16,7 @@ from homeassistant.helpers import device_registry as dr, llm
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from . import timers
+from . import outage, satellite_ctx, timers, turn_origin
 from .const import DOMAIN, LOGGER
 from .text_turn import async_text_turn
 from .voice_web import DATA_WEB, VoiceWebError, get_voice_web
@@ -84,6 +84,14 @@ class HaIkuConversationEntity(
         web = self.hass.data.get(DATA_WEB)
         if web is not None and (turn := web.claim(user_input.text)) is not None:
             turn.llm_context = user_input.as_llm_context(DOMAIN)
+            # NEEDS HARDWARE TEST: say "no" (a spoken turn without any tool) after Claude asks a yes/no
+            # question for a schedule: the next request to schedule must ask again, not confirm.
+            # NEEDS HARDWARE TEST: with one conversation per satellite, ask for a schedule on satellite A, speak
+            # on satellite B ("what time is it"), then say yes on A: the schedule is created (the turn of B is
+            # counted in its own conversation). With the shared conversation, B's turn ends A's request: ask again.
+            # The conversation of the turn counts it: a person who speaks elsewhere does not end a waiting request.
+            turn_origin.begin_turn(self.hass, turn.turn_id, getattr(turn, "_conv", None))  # a spoken "no" is a turn too
+            satellite_ctx.note_claim(self.hass, turn, user_input)  # the estimate against the real device
             turn.claimed.set()
             return await self._async_handle_voice_turn(user_input, chat_log, turn)
 
@@ -108,22 +116,37 @@ class HaIkuConversationEntity(
         llm_context = user_input.as_llm_context(DOMAIN)
         tagged = timers.TAG.match(user_input.text)
         if tagged is None:
-            return await async_text_turn(self.hass, web, user_input.text, llm_context)
+            text = satellite_ctx.with_room(self.hass, user_input.text, llm_context)  # option: room line
+            return await async_text_turn(self.hass, web, text, llm_context, origin=turn_origin.HUMAN)
 
         # A timer set by Claude has ended: wake Claude up where it was set, then say the result.
+        # Nobody spoke: this turn is automatic, it opens nothing and confirms nothing (turn_origin).
+        # NEEDS HARDWARE TEST: set a real timer by voice whose command is "unlock the front door"; when it
+        # ends, the lock must stay locked and Claude must say it cannot (log: "An automatic turn tried").
         record = timers.take(self.hass, tagged.group(1))
         prompt = timers.finished_prompt(record, tagged.group(2), lang)
         org = conv = None
         if record:
             org, conv = record["org"], record["conv"]
         try:
-            answer = await async_text_turn(self.hass, web, prompt, llm_context, org, conv)
-        except VoiceWebError:
-            if conv is None:
-                raise
-            # The old conversation is gone: start a new one and say what it is about.
-            LOGGER.info("The conversation of the timer is gone; starting a new one")
-            answer = await async_text_turn(self.hass, web, prompt, llm_context)
+            try:
+                answer = await async_text_turn(
+                    self.hass, web, prompt, llm_context, org, conv, origin=turn_origin.AUTOMATIC
+                )
+            except VoiceWebError:
+                if conv is None:
+                    raise
+                # The old conversation is gone: start a new one and say what it is about.
+                LOGGER.info("The conversation of the timer is gone; starting a new one")
+                answer = await async_text_turn(
+                    self.hass, web, prompt, llm_context, origin=turn_origin.AUTOMATIC
+                )
+        except (VoiceWebError, TimeoutError, OSError):
+            # Claude cannot be reached: still tell the user that the timer ended.
+            self.hass.async_create_task(
+                outage.async_announce_outage(self.hass, record, tagged.group(2), lang)
+            )
+            raise
         if answer:
             self.hass.async_create_task(
                 timers.async_announce(self.hass, answer, (record or {}).get("satellite"))
@@ -187,4 +210,6 @@ class HaIkuConversationEntity(
             self.entity_id, _deltas()
         ):
             pass
-        return conversation.async_get_result_from_chat_log(user_input, chat_log)
+        result = conversation.async_get_result_from_chat_log(user_input, chat_log)
+        # NEEDS HARDWARE TEST: that the satellite listens again after the reply when Claude called listen_again
+        return satellite_ctx.apply_relisten(self.hass, turn, result)  # option: Claude asked to listen again

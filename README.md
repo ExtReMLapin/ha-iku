@@ -37,8 +37,10 @@ Text typed in the Assist window goes to the same claude.ai conversation, with th
 
 Claude only sees the tools below. Tools that Home Assistant itself provides are offered only if Home Assistant provides them and the entities are exposed to Assist.
 
-- Devices: `turn_on`, `turn_off`, `set_light`, `set_thermostat`, `set_fan_speed`, `turn_off_everything`
-- Locks and covers: `lock`, `cover` (shutters, blinds, gate, garage door)
+- Devices: `turn_on`, `turn_off`, `set_light`, `set_thermostat`, `set_fan_speed`, `turn_off_everything` (lights only unless asked for plugs or appliances)
+- Locks, covers and valves: `lock`, `cover` (shutters, blinds, gate, garage door), `valve` (water, gas)
+- Finding devices: `find_devices` (live search, for big homes)
+- Schedules: `manage_schedules` ("every evening at 11 pm": create after a read-back and a yes, list, cancel)
 - Media: `pause_media`, `resume_media`, `next_track`, `previous_track`, `set_volume`, `change_volume`
 - State and time: `get_state`, `get_datetime`, `who_is_home`, `get_forecast`
 - Lists and agenda: `read_list`, `add_to_list`, `check_off_list`, `get_calendar_events`
@@ -50,15 +52,15 @@ Claude only sees the tools below. Tools that Home Assistant itself provides are 
 
 Web search is done by claude.ai itself. It is not one of the tools above.
 
-`turn_on` and `turn_off` can never reach a lock, a gate, a shutter or a garage door. Only `lock` and `cover` can. Without a name, `cover` moves only shutters, blinds and curtains.
+After `turn_on`, `turn_off` and `set_light` the integration reads the state back, and only says "done" if the device really changed. An alarm is read-only: it is never armed or disarmed by voice. `turn_on` and `turn_off` can never reach a lock, a gate, a shutter, a valve or a garage door. Only `lock`, `cover` and `valve` can. Without a name, `cover` moves only shutters, blinds and curtains.
 
 ### Timers
 
-`set_timer` builds on the delayed commands of Home Assistant. When the time is up, Claude is woken in the same conversation, with the instruction it gave itself. It can use any tool before it speaks. The result is announced on the satellite that heard the request. The conversation is kept alive while a timer runs. `manage_timers` lists and cancels timers.
+`set_timer` builds on the delayed commands of Home Assistant, with a delay or a time of day ("at 11 pm"). Pending timers survive a restart of Home Assistant. When the time is up, Claude is woken in the same conversation, with the instruction it gave itself. It can use any tool before it speaks. The result is announced on the satellite that heard the request. The conversation is kept alive while a timer runs. `manage_timers` lists and cancels timers.
 
 ### History
 
-Every spoken turn lives in a claude.ai conversation named `HA voice <date> <time>`. The integration reuses a conversation until it has been idle for 15 minutes (never while a timer runs). Each conversation is also exported as Markdown to the `claude_conversations` folder of the Home Assistant configuration, and archived on claude.ai after 10 minutes of silence. The `get_history` and `search_statistics` tools answer questions about the past values of your devices.
+Every spoken turn lives in a claude.ai conversation named `HA voice <date> <time>`. The integration reuses a conversation until it has been idle for 15 minutes (never while a timer runs), and archives it on claude.ai after 10 minutes of silence. Nothing about a conversation is written on the Home Assistant host. The `get_history` and `search_statistics` tools answer questions about the past values of your devices.
 
 ### Conversations filed in a claude.ai project
 
@@ -87,7 +89,7 @@ tools:
 - `confirmed`: a person who is present approves on their phone. A notification with Allow and Refuse buttons goes to every `notify.mobile_app_*` service. No phone, no answer within 12 seconds, a refusal, or more than three requests waiting all mean "not done". This works without any speaker recognition and does not depend on who speaks.
 - `identified`, and the `people` list: they need to know who is speaking, which this integration cannot tell by itself. They have effect only if an identity provider is registered. Without one, they are not enforced.
 
-The file is reloaded when it changes. A refusal is reported to Claude as a plain sentence. A separate constant, `CONFIRM_ACCESS` in `voice_tools.py`, turns on a spoken "yes" in a later turn before unlocking or opening. It is off by default.
+The file is reloaded when it changes. A refusal is reported to Claude as a plain sentence. The check fails closed: an unknown level counts as `confirmed`, a level that needs a way to check (identity provider, phone) and has none refuses, and a broken file keeps the last good rules (with none, only reading, locking and closing pass). A separate constant, `CONFIRM_ACCESS` in `voice_tools.py`, turns on a spoken "yes" in a later turn before unlocking or opening. It is off by default.
 
 Every action on a lock, a gate or a garage door writes a log line and fires the event `ha_iku_access` (`entity_id`, `action`, `source`).
 
@@ -100,7 +102,8 @@ The integration does not recognise voices. It offers a socket for a separate pro
 - `ha_iku.set_tts_voice`: `voice`, `speed` (0.7 to 1.5) and `model`. Persistent.
 - `ha_iku.set_web_session`: give a new cookie from a script. It is checked against claude.ai first.
 - `ha_iku.archive_conversations`: export and tidy the voice conversations now (also done once a day).
-- Events: `ha_iku_voice_turn` (text and timings of a turn), `ha_iku_timer_finished`, `ha_iku_access`.
+- `ha_iku.reset_approvals`: lift the pause of phone approvals (see Access levels).
+- Events: `ha_iku_voice_turn` (timings of a turn, no text), `ha_iku_timer_finished` (no text), `ha_iku_access`.
 
 ## Setup
 
@@ -116,14 +119,15 @@ When the session ends, Home Assistant asks for a new cookie. About ten days befo
 - It needs Internet. The audio, the transcripts and the reasoning all go through claude.ai. Nothing is processed locally.
 - The voice session of claude.ai gives up on a tool that takes more than about 15 seconds (measured on a test bench). Tools must answer faster. This is why the phone confirmation waits only 12 seconds.
 - The interface is not official or documented. It can change or close without notice. The terms of use have not been checked for this use.
-- The audio and the transcripts appear in your claude.ai history. They are also archived as Markdown on the Home Assistant host.
+- The audio and the transcripts appear in your claude.ai history. Nothing is written on the Home Assistant host.
+- A timer that ends, or a schedule being replayed, never unlocks, opens, runs a script or a button, and cannot create or cancel a schedule: nobody is there to say yes.
 - Anyone who can be heard is treated as the owner, unless you add rules and an identity provider. Do not expose a lock or a gate to Assist if that is not acceptable.
 - The speaker's identity reaches Claude only through tool results. A turn where Claude calls no tool carries no identity. Typed text and the end of a timer have no speaker.
 - One entry only, so one claude.ai account for the whole home.
 - Designed for one speaker at a time. Two rooms talking together are not supported: the turns can cross, and every voice shares one claude.ai conversation (and its memory) for 15 minutes.
-- The room of the satellite is not used for device commands. Claude is told not to guess a room, so it asks which one if you do not name it.
+- The room of the satellite is not used for device commands unless you turn on the options "satellite room" and "one conversation per satellite" (off by default, not yet tried on a real satellite: see the options menu). Claude is told not to guess a room, so it asks which one if you do not name it.
 - Timers are delayed commands, not native timers: no ring, no LED, lost when Home Assistant restarts. The announcement of a timer works with one satellite only.
 - Music: pause, resume, next, previous and volume only. No "play this" by name.
 - No local fallback. Without Internet or with an expired cookie, voice does not work at all.
 - Not tested, and possibly wrong: sentence triggers and "prefer handling commands locally" (an action might run twice), `ask_question`, `start_conversation`, announcements to several satellites. No broadcast or intercom tool.
-- It has been tested with generated speech on a test instance, not with a satellite, a real room or a real phone.
+- It has been tested with generated speech and typed text on a test instance, not with a satellite, a real room or a real phone.

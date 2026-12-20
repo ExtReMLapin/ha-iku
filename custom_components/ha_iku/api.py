@@ -35,18 +35,23 @@ class WhoIsHomeTool(llm.Tool):
     """Tell who is home, from the person and device tracker entities exposed to Assist."""
 
     name = "who_is_home"
+    title = "Who is home"
     description = (
         "Check which people are home or away based on person and device_tracker entities. "
         "Returns the state of all person entities."
     )
     parameters = vol.Schema({})
+    # Home Assistant wants every tool to say which integration provides it (2027.10) and what it
+    # does to the home; the tool stays in this plugin's own API, so no other assistant gets it.
+    integration = DOMAIN
+    annotations = llm.ToolAnnotations(read_only=True, destructive=False, idempotent=True, open_world=False)
 
     async def async_call(
         self,
         hass: HomeAssistant,
         tool_input: llm.ToolInput,
         llm_context: llm.LLMContext,
-    ) -> dict:
+    ) -> llm.ToolResult:
         """Check who is home."""
         try:
             people = [
@@ -68,10 +73,10 @@ class WhoIsHomeTool(llm.Tool):
                 for state in hass.states.async_all("device_tracker")
                 if _is_exposed(hass, state.entity_id)
             ]
-            return {"persons": people, "device_trackers": trackers}
+            return llm.ToolResult(data={"persons": people, "device_trackers": trackers})
         except Exception as err:  # noqa: BLE001
             LOGGER.error("who_is_home error: %s", err)
-            return {"error": str(err)}
+            return llm.ToolResult(data={"error": str(err)}, error=True)
 
 
 class HaIkuToolsAPI(llm.API):

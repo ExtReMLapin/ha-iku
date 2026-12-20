@@ -2,8 +2,10 @@
 
 - ``get_forecast``: the forecast of the weather source of the home.
 - ``send_notification``: a message on a phone of the home.
-- history tools: Home Assistant's own statistics tools, narrowed to the entities that are
-  exposed to the assistant (the original ones read any statistic and are for administrators).
+- history tools: Home Assistant's own statistics tools. The ids asked for are judged by the
+  preflight (``preflight.exposure``) like any other argument; the answer of the search is
+  narrowed here to the entities that are exposed (the original reads any statistic and is for
+  administrators).
 """
 
 from __future__ import annotations
@@ -12,9 +14,10 @@ import re
 import unicodedata
 from typing import Any
 
-from homeassistant.core import HomeAssistant, valid_entity_id
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.llm import ToolResult
 
+from . import preflight
 from .const import LOGGER
 
 FORECAST_TOOL = "get_forecast"
@@ -152,27 +155,7 @@ except ImportError:  # pragma: no cover - the history component is part of the c
     GetHistoryTool = SearchStatisticsTool = None  # type: ignore[assignment,misc]
 
 
-def _ids(raw: Any) -> list[str]:
-    items = raw if isinstance(raw, list) else [raw]
-    out = []
-    for item in items:
-        if isinstance(item, dict):
-            item = item.get("statistic_id") or item.get("id")
-        if isinstance(item, str):
-            out.append(item)
-    return out
-
-
 if GetHistoryTool is not None:
-
-    class ExposedGetHistory(GetHistoryTool):
-        """The history of the entities that are exposed to the assistant, and only those."""
-
-        async def async_call(self, hass, tool_input, llm_context):  # type: ignore[no-untyped-def]
-            for sid in _ids(tool_input.tool_args.get("statistic_ids")):
-                if valid_entity_id(sid) and not exposed(hass, sid):
-                    return ToolResult(data={"error": f"{sid} is not available to the assistant"}, error=True)
-            return await super().async_call(hass, tool_input, llm_context)
 
     class ExposedSearchStatistics(SearchStatisticsTool):
         async def async_call(self, hass, tool_input, llm_context):  # type: ignore[no-untyped-def]
@@ -181,7 +164,7 @@ if GetHistoryTool is not None:
             if isinstance(data, dict) and isinstance(data.get("statistics"), list):
                 data["statistics"] = [
                     s for s in data["statistics"]
-                    if not valid_entity_id(s.get("statistic_id", "")) or exposed(hass, s["statistic_id"])
+                    if preflight.reach(hass, str(s.get("statistic_id", ""))) is None
                 ]
             return result
 
@@ -189,4 +172,4 @@ if GetHistoryTool is not None:
 def history_tools() -> list[Any]:
     if GetHistoryTool is None:
         return []
-    return [ExposedGetHistory(), ExposedSearchStatistics()]
+    return [GetHistoryTool(), ExposedSearchStatistics()]

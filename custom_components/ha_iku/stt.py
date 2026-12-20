@@ -31,6 +31,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import LOGGER
 from .models import DEFAULT_MODEL
+from .stt_fallback import report_failure
 from .voice_service import SUPPORTED_LANGUAGES
 from .voice_web import TRANSCRIPT_TIMEOUT, VoiceTurn, VoiceWebError, get_voice_web
 
@@ -104,6 +105,7 @@ class ClaudeVoiceModeEntity(SpeechToTextEntity):
             text = await asyncio.wait_for(turn.transcript, TRANSCRIPT_TIMEOUT)
         except VoiceWebError as err:
             LOGGER.error("Voice mode is not available: %s", err)
+            report_failure(self.hass, metadata.language, str(err))
             pump.cancel()
             await turn.async_close()
             return _failure()
@@ -112,6 +114,7 @@ class ClaudeVoiceModeEntity(SpeechToTextEntity):
             text = None
         except Exception:  # noqa: BLE001 - never break the Assist pipeline
             LOGGER.exception("Unexpected voice mode failure")
+            report_failure(self.hass, metadata.language, "unexpected error")
             pump.cancel()
             await turn.async_close()
             return _failure()

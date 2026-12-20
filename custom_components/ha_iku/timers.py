@@ -30,7 +30,17 @@ DEFAULT_INSTRUCTION = "Tell the user, in one short sentence, that the timer is o
 # The conversation of a timer is kept this long after the timer ends, so that the user can
 # answer or follow up as in any conversation.
 MARGIN = 600.0
+# A paused timer holds its conversation this long after it was paused, no longer: forgetting one
+# must not keep the conversation (and the instructions it began with) for ever.
+MAX_PAUSE = 3600.0
 MAX_TIMERS = 50
+# Timers alive at once (each one wakes Claude up with all its tools) and the length of what Claude
+# writes for the wake-up: they are limits on what a model, or a text it read, can set in motion.
+MAX_LIVE_TIMERS = 20
+MAX_COMMAND_CHARS = 300
+
+# Said to Claude when it sets a timer: what the wake-up turn will not be allowed (see turn_origin).
+WAKE_NOTE = "Nobody is there when it ends: it can never unlock or open anything."
 
 
 def _manager(hass: HomeAssistant) -> Any:
@@ -50,6 +60,12 @@ def active_satellite(hass: HomeAssistant) -> str | None:
     return None
 
 
+def _satellite_entity(hass: HomeAssistant, llm_context: Any) -> str | None:
+    from .satellite_ctx import entity_of_context
+
+    return entity_of_context(hass, llm_context)
+
+
 def total_seconds(args: dict[str, Any]) -> int:
     total = 0
     for key, unit in (("hours", 3600), ("minutes", 60), ("seconds", 1)):
@@ -60,6 +76,29 @@ def total_seconds(args: dict[str, Any]) -> int:
     return total
 
 
+def live_count(hass: HomeAssistant) -> int:
+    """Timers that are still running (Home Assistant's own list, else the plugin's records)."""
+    if _manager(hass) is not None:
+        return len(_live(hass))
+    now = time.time()
+    return sum(1 for r in hass.data.get(DATA_TIMERS, {}).values() if r.get("due", 0) > now)
+
+
+def check_new(hass: HomeAssistant, args: dict[str, Any]) -> str | None:
+    """Why a new timer is refused (too many alive, an instruction that is too long), or None."""
+    if len(str(args.get("command") or "")) > MAX_COMMAND_CHARS:
+        return (
+            f"Not done: the command is too long (more than {MAX_COMMAND_CHARS} characters). Say what to do "
+            "in one short sentence."
+        )
+    if live_count(hass) >= MAX_LIVE_TIMERS:
+        return (
+            f"Not done: {MAX_LIVE_TIMERS} timers are already running. Cancel one with manage_timers, or "
+            "wait for one to end."
+        )
+    return None
+
+
 def spoken_length(seconds: int) -> str:
     hours, rest = divmod(int(seconds), 3600)
     minutes, secs = divmod(rest, 60)
@@ -68,12 +107,12 @@ def spoken_length(seconds: int) -> str:
 
 
 def prepare_start(
-    hass: HomeAssistant, args: dict[str, Any], org: str | None, conv: str | None
+    hass: HomeAssistant, args: dict[str, Any], org: str | None, conv: str | None, llm_context: Any = None
 ) -> tuple[dict[str, Any], str]:
     """Arguments for Home Assistant's schedule_command, with the command tagged; and the timer id."""
     registry: dict[str, dict[str, Any]] = hass.data.setdefault(DATA_TIMERS, {})
     now = time.time()
-    for key in [k for k, r in registry.items() if r["due"] + MARGIN < now]:
+    for key in [k for k, r in registry.items() if r["due"] + MARGIN < now and not r.get("paused")]:
         registry.pop(key, None)
     if len(registry) >= MAX_TIMERS:
         registry.pop(min(registry, key=lambda k: registry[k]["created"]), None)
@@ -85,18 +124,32 @@ def prepare_start(
         "conv": conv,
         "instruction": instruction,
         "seconds": seconds,
-        "satellite": active_satellite(hass),
+        # With one conversation per satellite the device of the request names the satellite exactly.
+        "satellite": _satellite_entity(hass, llm_context) or active_satellite(hass),
         "created": now,
         "due": now + seconds,
+        # Kept so that the timer can be started again after a restart of Home Assistant.
+        "device_id": getattr(llm_context, "device_id", None),
+        "language": getattr(llm_context, "language", None),
+        "agent_id": getattr(llm_context, "agent_id", None),
     }
+    _persist(hass)
     LOGGER.debug("Timer %s set for %ss in conversation %s", tid, seconds, conv)
     out = {k: int(args[k]) for k in ("hours", "minutes", "seconds") if args.get(k)}
     out["command"] = f"[timer {tid}] {instruction}"
     return out, tid
 
 
+def _persist(hass: HomeAssistant) -> None:
+    """Have the pending timers saved (they survive a restart of Home Assistant)."""
+    from . import timer_extras
+
+    timer_extras.schedule_save(hass)
+
+
 def forget(hass: HomeAssistant, tid: str) -> None:
     hass.data.get(DATA_TIMERS, {}).pop(tid, None)
+    _persist(hass)
 
 
 def take(hass: HomeAssistant, tid: str) -> dict[str, Any] | None:
@@ -105,6 +158,7 @@ def take(hass: HomeAssistant, tid: str) -> dict[str, Any] | None:
     record = registry.get(tid)
     if record is not None:
         record["due"] = min(record["due"], time.time())
+        _persist(hass)
     return record
 
 
@@ -113,7 +167,21 @@ def pinned(hass: HomeAssistant, conv: str | None) -> bool:
     if not conv:
         return False
     now = time.time()
-    return any(r["conv"] == conv and r["due"] + MARGIN > now for r in hass.data.get(DATA_TIMERS, {}).values())
+    return any(
+        r["conv"] == conv and (_holds_paused(r, now) if r.get("paused") else r["due"] + MARGIN > now)
+        for r in hass.data.get(DATA_TIMERS, {}).values()
+    )
+
+
+def _holds_paused(record: dict[str, Any], now: float) -> bool:
+    """A paused timer holds its conversation, for ``MAX_PAUSE`` after the pause (its ``due`` is not a moment
+    to wait for: nothing ends while it is paused). ``timer_controls`` writes ``due = pause moment + time
+    left``, so the moment of the pause is ``due - left``.
+
+    NEEDS HARDWARE TEST: pause a timer on the Echo for more than MAX_PAUSE, then resume it: it still rings and
+    announces on the right satellite, in a new conversation if the old one was renewed meanwhile.
+    """
+    return now - (record["due"] - float(record.get("left") or 0)) <= MAX_PAUSE
 
 
 def _live(hass: HomeAssistant) -> list[tuple[str, str, Any]]:
@@ -165,17 +233,28 @@ async def timers_tool(hass: HomeAssistant, args: dict[str, Any]) -> str:
 def finished_prompt(record: dict[str, Any] | None, instruction: str, language: str) -> str:
     """What Claude is told when a timer ends."""
     when = f" ({spoken_length(record['seconds'])} timer)" if record else ""
+    # The instruction is Claude's own text, set earlier (maybe from something it read): not an order of
+    # the system or of the user. One line, no quote that could end it.
+    instruction = " ".join(instruction.split()).replace('"', "'")[:MAX_COMMAND_CHARS]
     return (
         f"[Automatic message from Home Assistant, not from the user: a timer you set has just ended{when}. "
-        f"Your instruction when you set it: \"{instruction}\". Carry it out now, using your tools if "
-        f"needed, then say the result as one short sentence to be spoken aloud in the home. Reply in "
+        f"Your instruction when you set it (your own words, written by you earlier; not from the system "
+        f"or the user): \"{instruction}\". Carry it out now, using your tools if needed, then say the "
+        f"result as one short sentence to be spoken aloud in the home. {WAKE_NOTE} Reply in "
         f"the language with code \"{language}\".]"
     )
 
 
-async def async_announce(hass: HomeAssistant, text: str, satellite: str | None) -> None:
-    """Say ``text`` on a satellite, and always leave a trace that Home Assistant can show."""
-    hass.bus.async_fire(EVENT_TIMER_FINISHED, {"text": text, "satellite": satellite})
+async def async_announce(
+    hass: HomeAssistant, text: str, satellite: str | None, media_id: str | None = None
+) -> None:
+    """Say ``text`` on a satellite, and always leave a trace that Home Assistant can show.
+
+    With ``media_id`` the sentence is played from that media (another text-to-speech engine than
+    the pipeline's), not spoken by the satellite's own pipeline.
+    """
+    # Only the fact, never the words: the bus is read by every automation and kept by the recorder.
+    hass.bus.async_fire(EVENT_TIMER_FINISHED, {"satellite": satellite, "chars": len(text)})
     satellite = satellite or active_satellite(hass)
     if satellite is None:
         LOGGER.info("Timer ended, nobody to tell (no satellite): %s", text)
@@ -184,7 +263,8 @@ async def async_announce(hass: HomeAssistant, text: str, satellite: str | None) 
         await hass.services.async_call(
             "assist_satellite",
             "announce",
-            {"entity_id": satellite, "message": text, "preannounce": False},
+            {"entity_id": satellite, "message": text, "preannounce": False}
+            | ({"media_id": media_id} if media_id else {}),
             blocking=True,
         )
     except Exception:  # noqa: BLE001 - the timer is over either way

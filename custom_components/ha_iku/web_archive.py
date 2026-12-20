@@ -1,9 +1,9 @@
-"""Archive of the voice conversations and care of the claude.ai website session.
+"""Tidying of the voice conversations and care of the claude.ai website session.
 
-Every voice turn lives in a claude.ai conversation named "HA voice yyyy-mm-dd hh:mm". After a
-turn, the whole conversation is exported to a Markdown file in the ``claude_conversations``
-folder of the Home Assistant configuration (one file per conversation, rewritten as the
-conversation grows). The same module watches the website session (it lasts about 28 days)
+Every voice turn lives in a claude.ai conversation named "HA voice yyyy-mm-dd hh:mm". Nothing of
+a conversation is ever written on the Home Assistant host (no transcript, no Markdown export):
+this module only files the conversation in the claude.ai project and archives it on claude.ai
+once it is idle. The same module watches the website session (it lasts about 28 days)
 and offers the ``set_web_session`` service to renew it.
 """
 
@@ -11,11 +11,8 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta
-import json
-import os
 import re
 import time
-from typing import Any
 
 import aiohttp
 import voluptuous as vol
@@ -30,12 +27,10 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN, LOGGER
 from .voice_web import SESSION_LIFETIME_DAYS, VoiceWebError, get_voice_web, session_key
 
-ARCHIVE_DIR = "claude_conversations"
 # Names of the conversations this plugin creates ("Maison jj/mm" was the first, French, name).
 # A digit must follow so that nobody else's conversation is ever filed or archived by mistake.
 POD_CONVERSATION = re.compile(r"^(HA voice|Maison) \d")
 SESSION_WARNING_DAYS = 18
-ARCHIVE_DELAY = 3.0
 # A conversation is archived on claude.ai this long after its last turn.
 CLAIM_ARCHIVE_AFTER = 600.0
 STALE_AFTER = 900.0
@@ -48,146 +43,30 @@ SET_SESSION_SCHEMA = vol.Schema({vol.Required("cookie"): cv.string})
 ARCHIVE_SCHEMA = vol.Schema({vol.Optional("limit", default=200): vol.All(int, vol.Range(min=1, max=500))})
 
 
-# ---------------------------------------------------------------- rendering
-
-
-def _local(value: str | None) -> datetime | None:
-    parsed = dt_util.parse_datetime(value) if value else None
-    return dt_util.as_local(parsed) if parsed else None
-
-
-def _block_text(block: dict[str, Any]) -> str:
-    kind = block.get("type")
-    if kind == "text":
-        return str(block.get("text") or "").strip()
-    if kind == "tool_use":
-        args = json.dumps(block.get("input") or {}, ensure_ascii=False)
-        return f"> Tool `{block.get('name')}`: {args}"
-    if kind == "tool_result":
-        parts = block.get("content")
-        if isinstance(parts, list):
-            text = " ".join(str(p.get("text", "")) for p in parts if isinstance(p, dict))
-        else:
-            text = str(parts or "")
-        return f"> Result: {text.strip()}"
-    return ""
-
-
-def render_conversation(data: dict[str, Any]) -> str:
-    """Return the Markdown of one exported conversation."""
-    created = _local(data.get("created_at"))
-    lines = [f"# {data.get('name') or 'Conversation'}", ""]
-    if created:
-        lines.append(f"Conversation of {created:%Y-%m-%d %H:%M} (claude.ai, `{data.get('uuid')}`).")
-        lines.append("")
-    for message in data.get("chat_messages", []):
-        who = "User" if message.get("sender") == "human" else "Claude"
-        when = _local(message.get("created_at"))
-        stamp = f" ({when:%H:%M:%S})" if when else ""
-        body = [t for t in (_block_text(b) for b in message.get("content", [])) if t]
-        if not body and message.get("text"):
-            body = [str(message["text"]).strip()]
-        if not body:
-            continue
-        lines.append(f"**{who}**{stamp}:")
-        lines.append("")
-        lines.extend(body)
-        lines.append("")
-    return "\n".join(lines).rstrip() + "\n"
-
-
-def _file_name(data: dict[str, Any]) -> str:
-    created = _local(data.get("created_at")) or dt_util.now()
-    return f"{created:%Y-%m-%d_%H-%M}_{str(data.get('uuid', ''))[:8]}.md"
-
-
-def _write_file(directory: str, name: str, text: str) -> str:
-    os.makedirs(directory, exist_ok=True)
-    path = os.path.join(directory, name)
-    temp = path + ".tmp"
-    with open(temp, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(text)
-    os.replace(temp, path)
-    return path
-
-
 # ------------------------------------------------------------------ archive
 
 
-async def async_archive_conversation(hass: HomeAssistant, conversation_id: str) -> str | None:
-    """Export one conversation to its Markdown file; return the path."""
-    web = get_voice_web(hass)
-    org = await web.async_org()
-    status, data = await web.async_request(
-        "GET",
-        f"/api/organizations/{org}/chat_conversations/{conversation_id}"
-        "?tree=True&rendering_mode=messages&render_all_tools=true",
-    )
-    if status != 200 or not isinstance(data, dict):
-        raise VoiceWebError(f"Could not read conversation {conversation_id[:8]} (HTTP {status})")
-    text = render_conversation(data)
-    return await hass.async_add_executor_job(
-        _write_file, hass.config.path(ARCHIVE_DIR), _file_name(data), text
-    )
-
-
-async def async_archive_all(hass: HomeAssistant, limit: int = 200) -> int:
-    """Export every voice conversation of the pod (used to catch up); return how many."""
-    web = get_voice_web(hass)
-    org = await web.async_org()
-    status, data = await web.async_request(
-        "GET", f"/api/organizations/{org}/chat_conversations?limit={limit}"
-    )
-    if status != 200 or not isinstance(data, list):
-        raise VoiceWebError(f"Could not list the conversations (HTTP {status})")
-    done = 0
-    for item in data:
-        if not POD_CONVERSATION.match(str(item.get("name", ""))):
-            continue
-        try:
-            await async_archive_conversation(hass, str(item["uuid"]))
-            done += 1
-        except VoiceWebError as err:
-            LOGGER.warning("Archive skipped: %s", err)
-        await asyncio.sleep(0.2)
-    return done
-
-
 class ArchiveScheduler:
-    """Export a conversation a little after each turn, and archive it on claude.ai once it is idle."""
+    """Archive a conversation on claude.ai once it is idle (nothing is written on the host)."""
 
     def __init__(self, hass: HomeAssistant) -> None:
         self._hass = hass
-        self._timers: dict[str, asyncio.TimerHandle] = {}
         self._closers: dict[str, asyncio.TimerHandle] = {}
 
     @callback
     def schedule(self, conversation_id: str) -> None:
-        for table, delay, job in (
-            (self._timers, ARCHIVE_DELAY, self._export),
-            (self._closers, CLAIM_ARCHIVE_AFTER, self._close),
-        ):
-            previous = table.pop(conversation_id, None)
-            if previous is not None:
-                previous.cancel()
-            table[conversation_id] = self._hass.loop.call_later(
-                delay, lambda job=job: self._hass.async_create_task(job(conversation_id))
-            )
-
-    async def _export(self, conversation_id: str) -> None:
-        self._timers.pop(conversation_id, None)
-        try:
-            path = await async_archive_conversation(self._hass, conversation_id)
-            LOGGER.debug("Conversation archived in %s", path)
-        except Exception as err:  # noqa: BLE001 - archiving must never disturb a voice turn
-            LOGGER.warning("Could not archive the conversation: %s", err)
+        previous = self._closers.pop(conversation_id, None)
+        if previous is not None:
+            previous.cancel()
+        self._closers[conversation_id] = self._hass.loop.call_later(
+            CLAIM_ARCHIVE_AFTER, lambda: self._hass.async_create_task(self._close(conversation_id))
+        )
 
     async def _close(self, conversation_id: str) -> None:
         self._closers.pop(conversation_id, None)
         try:
-            await async_archive_conversation(self._hass, conversation_id)
             await async_set_archived(self._hass, conversation_id)
-        except Exception as err:  # noqa: BLE001
+        except Exception as err:  # noqa: BLE001 - archiving must never disturb a voice turn
             LOGGER.warning("Could not archive the conversation on claude.ai: %s", err)
 
 
@@ -203,9 +82,9 @@ async def async_set_archived(hass: HomeAssistant, conversation_id: str) -> None:
 
 
 async def async_tidy(hass: HomeAssistant, limit: int = 200) -> tuple[int, int]:
-    """Catch up: export every voice conversation of the pod, move it into the project, archive the idle ones.
+    """Catch up: move every voice conversation of the pod into the project, archive the idle ones.
 
-    Returns (exported, archived).
+    Nothing is written on the host. Returns (filed, archived).
     """
     web = get_voice_web(hass)
     org = await web.async_org()
@@ -215,7 +94,7 @@ async def async_tidy(hass: HomeAssistant, limit: int = 200) -> tuple[int, int]:
     )
     if status != 200 or not isinstance(data, list):
         raise VoiceWebError(f"Could not list the conversations (HTTP {status})")
-    exported = archived = 0
+    filed = archived = 0
     now = dt_util.utcnow()
     for item in data:
         if not POD_CONVERSATION.match(str(item.get("name", ""))):
@@ -226,8 +105,7 @@ async def async_tidy(hass: HomeAssistant, limit: int = 200) -> tuple[int, int]:
                 await web.async_request(
                     "PUT", f"/api/organizations/{org}/chat_conversations/{cid}", {"project_uuid": project}
                 )
-            await async_archive_conversation(hass, cid)
-            exported += 1
+            filed += 1
             updated = dt_util.parse_datetime(item.get("updated_at") or "")
             idle = updated is None or (now - updated).total_seconds() > STALE_AFTER
             from . import timers
@@ -238,7 +116,7 @@ async def async_tidy(hass: HomeAssistant, limit: int = 200) -> tuple[int, int]:
         except VoiceWebError as err:
             LOGGER.warning("Tidy skipped: %s", err)
         await asyncio.sleep(0.2)
-    return exported, archived
+    return filed, archived
 
 
 # ------------------------------------------------------------------ session
@@ -323,14 +201,11 @@ def async_register_services(hass: HomeAssistant) -> None:
 
     async def _archive(call: ServiceCall) -> None:
         try:
-            exported, archived = await async_tidy(hass, call.data["limit"])
+            filed, archived = await async_tidy(hass, call.data["limit"])
         except VoiceWebError as err:
             async_notify_session_problem(hass, expired=True)
             raise ServiceValidationError(str(err)) from err
-        LOGGER.info(
-            "%d conversation(s) exported to %s, %d archived on claude.ai",
-            exported, hass.config.path(ARCHIVE_DIR), archived,
-        )
+        LOGGER.info("%d conversation(s) checked, %d archived on claude.ai (nothing is saved on the host)", filed, archived)
 
     hass.services.async_register(DOMAIN, SERVICE_SET_SESSION, _set_session, schema=SET_SESSION_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_ARCHIVE, _archive, schema=ARCHIVE_SCHEMA)

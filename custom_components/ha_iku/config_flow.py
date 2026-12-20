@@ -19,8 +19,9 @@ from homeassistant.const import CONF_NAME
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
-from .const import CONF_CREATE_ASSISTANT, DOMAIN
+from .const import CONF_CREATE_ASSISTANT, DOMAIN, OPT_CONVERSATIONS, OPT_RELISTEN, OPT_ROOM, OPT_TIMER_CONTROLS
 from .models import DATA_SEEN, DEFAULT_MODEL, async_account_models, current_model, name_of, tier, warning
+from .satellite_ctx import CHOICES, async_set_options, current_options
 from .tts import async_load_settings, async_set_voice
 from .voice_tts import ALL_VOICES
 from .web_archive import SessionError, async_set_web_session
@@ -35,6 +36,21 @@ AGENT_NAME = "Claude conversation"
 
 # The cookie is a secret: the field shows dots, and the value is never shown again.
 COOKIE_FIELD = selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD))
+
+
+def _satellite_fields(hass: Any) -> dict[Any, Any]:
+    """The options that need a satellite (all off by default): see satellite_ctx.py."""
+    now = current_options(hass)
+    fields: dict[Any, Any] = {}
+    for key in (OPT_ROOM, OPT_CONVERSATIONS):
+        fields[vol.Required(key, default=now[key])] = selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=list(CHOICES[key]), mode=selector.SelectSelectorMode.DROPDOWN, translation_key=key
+            )
+        )
+    for key in (OPT_TIMER_CONTROLS, OPT_RELISTEN):
+        fields[vol.Required(key, default=now[key])] = bool
+    return fields
 
 
 def _name_schema(default: str) -> vol.Schema:
@@ -157,6 +173,7 @@ class _ModelVoiceSteps:
                 vol.Required(CONF_SPEED, default=settings["speed"]): selector.NumberSelector(
                     selector.NumberSelectorConfig(min=0.7, max=1.5, step=0.05, mode=selector.NumberSelectorMode.SLIDER)
                 ),
+                **_satellite_fields(self.hass),
             }
         )
         served = self.hass.data.get(DATA_SEEN)
@@ -192,6 +209,7 @@ class _ModelVoiceSteps:
         await async_set_voice(
             self.hass, voice=data[CONF_VOICE], speed=float(data[CONF_SPEED]), model=data[CONF_MODEL]
         )
+        await async_set_options(self.hass, **{key: data.get(key) for key in current_options(self.hass)})
         return self._done()
 
 

@@ -32,8 +32,11 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from . import identity
+from . import identity, usage_alerts
 from .const import DOMAIN, LOGGER
+from .tool_order import ToolOrder, ToolTicket
+from .turn_registry import TurnRegistry, async_pick_speaking
+from .voice_service import note_language
 
 DATA_WEB = f"{DOMAIN}_voice_web"
 
@@ -117,14 +120,6 @@ class VoiceWebError(Exception):
     """The web voice session could not be used."""
 
 
-def _write_audit(directory: str, data: dict[str, Any]) -> None:
-    """Keep what a turn really sent to Claude (debug only; it never holds the cookie)."""
-    os.makedirs(directory, exist_ok=True)
-    name = time.strftime("turn_%Y%m%d_%H%M%S.json")
-    with open(os.path.join(directory, name), "w", encoding="utf-8") as handle:
-        json.dump(data, handle, ensure_ascii=False, indent=1, default=str)
-
-
 def _norm(text: str | None) -> str:
     return re.sub(r"[^\w]+", "", (text or "").lower())
 
@@ -143,8 +138,11 @@ class VoiceWeb:
         self.org: str | None = None
         self._conv: str | None = None
         self._conv_used = 0.0
-        self.pending: VoiceTurn | None = None
-        self.speaking: VoiceTurn | None = None
+        # One conversation per satellite (option, see satellite_ctx.py): key = device id of the satellite.
+        self._keyed: dict[str, Any] = {}
+        self._keyed_lock = asyncio.Lock()
+        # Turns between two Assist stages: one entry per overlapping turn, not one slot.
+        self.turns = TurnRegistry(HANDOFF_TTL)
         self.last_session_notice = -1e9
         self._archiver: Any = None
         self.project: str | None = None
@@ -252,12 +250,17 @@ class VoiceWeb:
         ) as resp:
             raw = await resp.read()
         await self._async_keep_new_cookies(resp)
+        self.note_status(resp.status)
         try:
             return resp.status, json.loads(raw) if raw else None
         except ValueError:
             return resp.status, raw[:200]
 
     async_request = _request
+
+    def note_status(self, status: int) -> None:
+        """Count a usage limit (429) or an expired session (401/403) and notify (usage_alerts)."""
+        usage_alerts.note_status(self.hass, status, self.cookie())
 
     # -- keeping the session alive -------------------------------------------
 
@@ -408,9 +411,10 @@ class VoiceWeb:
         self._instructions_digest = None
         self.org = None
         self._conv = None
+        self._keyed.clear()
 
     def schedule_archive(self, conversation_id: str) -> None:
-        """Export the conversation to the archive folder shortly after its last turn."""
+        """Archive the conversation on claude.ai once it is idle (nothing is written on the host)."""
         from .web_archive import ArchiveScheduler
 
         if self._archiver is None:
@@ -430,8 +434,15 @@ class VoiceWeb:
         self.org = str(data[0]["uuid"])
         return self.org
 
-    async def async_conversation(self, api: Any = None) -> tuple[str, str]:
-        """Return (organization, conversation), creating a conversation when the last one is stale."""
+    async def async_conversation(self, api: Any = None, key: str = "") -> tuple[str, str]:
+        """Return (organization, conversation), creating a conversation when the last one is stale.
+
+        ``key`` (a satellite's device id) asks for the conversation of that satellite; "" is the shared one.
+        """
+        if key:
+            from .satellite_ctx import async_keyed_conversation
+
+            return await async_keyed_conversation(self, api, key)
         org = await self.async_org()
         now = time.monotonic()
         from . import timers
@@ -469,8 +480,11 @@ class VoiceWeb:
         self._conv_used = now
         return org, self._conv
 
-    def touch(self) -> None:
-        self._conv_used = time.monotonic()
+    def touch(self, conv: str | None = None) -> None:
+        from .satellite_ctx import touch_keyed
+
+        if not touch_keyed(self, conv):
+            self._conv_used = time.monotonic()
 
     async def async_post_tool_result(
         self, org: str, conv: str, tool_use_id: str, text: str, is_error: bool
@@ -485,31 +499,50 @@ class VoiceWeb:
 
     # -- hand-off between the three Assist stages -----------------------------
 
+    @property
+    def pending(self) -> VoiceTurn | None:
+        """The oldest turn waiting for the conversation stage (None when there is none)."""
+        return self.turns.oldest_pending
+
+    @property
+    def speaking(self) -> VoiceTurn | None:
+        """The oldest turn waiting for the text-to-speech stage (None when there is none)."""
+        return self.turns.oldest_speaking
+
     def hand_over(self, turn: VoiceTurn) -> None:
         turn.handed_at = time.monotonic()
         turn.mark("stt_returned")
-        self.pending = turn
+        self.turns.purge()
+        self.turns.add_pending(turn)
 
     def claim(self, text: str) -> VoiceTurn | None:
         """The conversation stage takes the turn whose transcript it was just given."""
-        turn = self.pending
-        if turn is None or time.monotonic() - turn.handed_at > HANDOFF_TTL:
-            return None
-        if _norm(turn.transcript_text) != _norm(text):
-            return None
-        self.pending = None
-        self.speaking = turn
-        turn.mark("agent_started")
+        turn = self.turns.claim(text)
+        if turn is not None:
+            turn.mark("agent_started")
         return turn
 
-    def take_speaking(self) -> VoiceTurn | None:
+    def take_speaking(self, first_text: str | None = None) -> VoiceTurn | None:
         """The text-to-speech stage takes the audio of the turn being answered."""
-        turn = self.speaking
-        if turn is None or time.monotonic() - turn.handed_at > HANDOFF_TTL * 3:
-            return None
-        self.speaking = None
-        turn.mark("tts_started")
+        turn = self.turns.take_speaking(first_text)
+        if turn is not None:
+            turn.mark("tts_started")
         return turn
+
+    async def async_take_speaking(self, message_gen: Any) -> tuple[VoiceTurn | None, Any]:
+        """Like ``take_speaking``, telling overlapping turns apart by the text being spoken.
+
+        Returns the turn and the text generator to keep using (its first piece is read when
+        several turns are waiting).
+        """
+        turn, message_gen = await async_pick_speaking(self.turns, message_gen)
+        if turn is not None:
+            turn.mark("tts_started")
+        return turn, message_gen
+
+    def discard(self, turn: VoiceTurn) -> None:
+        """Forget a turn that ended without being handed on."""
+        self.turns.discard(turn)
 
 
 def get_voice_web(hass: HomeAssistant) -> VoiceWeb:
@@ -529,6 +562,7 @@ class VoiceTurn:
         self.model_seen: str | None = None
         self.web = web
         self.language = language.split("-")[0]
+        note_language(language)
         self.voice = voice
         self.speed = speed
         self.transcript: asyncio.Future[str | None] = hass.loop.create_future()
@@ -555,6 +589,8 @@ class VoiceTurn:
         self.input_ends = 0
         self.tool_specs: list[dict[str, Any]] = []
         self._tool_names: dict[str, str] = {}
+        # Tools that change something run in the order they arrived (reads do not wait).
+        self._tool_order = ToolOrder(hass.loop)
         self._api: Any = None
         self.llm_context: Any = None
         # Who is asking: a spoken confirmation must come from a LATER turn than the question.
@@ -563,6 +599,10 @@ class VoiceTurn:
         self.turn_id = self.token
         identity.start_turn(hass, self.turn_id, self.language)
         self.claimed = asyncio.Event()
+        # The satellite that speaks, as far as the speech step can tell (satellite_ctx; None when off).
+        self.place: Any = None
+        # What Claude said so far: lets the speech stage tell overlapping turns apart.
+        self.reply_text = ""
         self._resolve_timer: asyncio.TimerHandle | None = None
         self.fed_bytes = 0
         self._last_feed = 0.0
@@ -578,13 +618,25 @@ class VoiceTurn:
 
     async def async_open(self) -> None:
         self.mark("open")
+        from . import satellite_ctx
+
+        # NEEDS HARDWARE TEST: that this estimate names the satellite that spoke (see satellite_ctx.listening_place)
+        self.place = satellite_ctx.listening_place(self.hass)
+        if self.place is not None:
+            satellite_ctx.remember_turn(self.hass, self)
         await self.web.async_load_cookie()
         self._api = await self.web.async_home_api()
         from .voice_tools import build_tools
 
-        self.tool_specs, self._tool_names = build_tools(self._api)
-        self._org, self._conv = await self.web.async_conversation(self._api)
-        self._audit: dict[str, Any] = {"tool_calls": []}
+        if self.place is not None and getattr(self, "llm_context", None) is None:
+            # A tool that runs before the conversation step answers names the satellite anyway.
+            self.llm_context = satellite_ctx.fallback_context(self.hass, self._api, self.place)
+        self.tool_specs, self._tool_names = build_tools(self._api, satellite_ctx.tools_room(self.hass, self.place))
+        key = satellite_ctx.conversation_key(self.hass, self.place)
+        if key:
+            self._org, self._conv = await self.web.async_conversation(self._api, key)
+        else:
+            self._org, self._conv = await self.web.async_conversation(self._api)
         params = {
             "input_encoding": "linear16",
             "input_sample_rate": "16000",
@@ -604,12 +656,14 @@ class VoiceTurn:
         if self.model:
             params["model"] = self.model
         url = f"{WS_BASE}/api/ws/voice/organizations/{self._org}/chat_conversations/{self._conv}?{urlencode(params)}"
-        if LOGGER.isEnabledFor(10):
-            self._audit.update({"session_url_params": params, "tools_register": self.tool_specs})
         session = async_get_clientsession(self.hass)
         headers = self.web.headers()
         headers.pop("Accept", None)
-        self._ws = await session.ws_connect(url, headers=headers, max_msg_size=0, heartbeat=20)
+        try:
+            self._ws = await session.ws_connect(url, headers=headers, max_msg_size=0, heartbeat=20)
+        except aiohttp.WSServerHandshakeError as err:
+            self.web.note_status(err.status)
+            raise
         self.mark("ws_connected")
         self._reader = self.hass.async_create_background_task(self._read(), "claude voice turn")
         self._watchdog = self.hass.loop.call_later(TURN_WATCHDOG, lambda: self.hass.async_create_task(self.async_close()))
@@ -770,6 +824,7 @@ class VoiceTurn:
             delta = ev.get("delta") or {}
             if delta.get("type") == "text_delta":
                 self.mark("reply_text_first")
+                self.reply_text += delta.get("text", "")
                 self.text_q.put_nowait(("text", delta.get("text", "")))
             elif delta.get("type") == "input_json_delta" and index in self._tool_calls:
                 self._tool_calls[index][2] += delta.get("partial_json", "")
@@ -782,8 +837,12 @@ class VoiceTurn:
                 except ValueError:
                     args = {}
                 self.mark("tool_called")
+                if not self._declared(name):
+                    # Same filter as a typed turn (``text_turn``): only a tool that was sent to Claude runs.
+                    self._track(self._refuse_undeclared(tool_id, name))
+                    return
                 self.text_q.put_nowait(("tool_call", tool_id, name, args))
-                self._track(self._run_tool(tool_id, name, raw))
+                self._track(self._run_tool(tool_id, name, raw, self._tool_order.ticket(name)))
         elif etype == "message_stop":
             self.text_q.put_nowait(None)
             # The audio normally ends with ``playback_end``; do not wait forever if it does not.
@@ -791,24 +850,56 @@ class VoiceTurn:
 
     # -- the tool -------------------------------------------------------------------
 
-    async def _run_tool(self, tool_id: str, name: str, raw: str) -> None:
+    def _declared(self, name: str) -> bool:
+        """Is this a tool that was sent to Claude for this turn?"""
+        return name in self._tool_names or any(spec.get("name") == name for spec in self.tool_specs)
+
+    async def _refuse_undeclared(self, tool_id: str, name: str) -> None:
+        """A tool call for a name that was never declared: nothing runs, and Claude is told so.
+
+        NEEDS HARDWARE TEST: with the real claude.ai voice session, see whether it ever emits a tool_use
+        for a name that tools_register did not list, and that it takes this error result without hanging.
+        """
+        from .preflight import known_names, unknown_tool_text
+
+        LOGGER.warning("Claude called a tool that was not offered (%s): not run", str(name)[:60])
+        text = unknown_tool_text(name, known_names(self.hass, self._tool_names) | {s["name"] for s in self.tool_specs})
+        try:
+            await self.web.async_post_tool_result(self._org, self._conv, tool_id, text, True)
+        except Exception:  # noqa: BLE001
+            LOGGER.warning("Could not return the tool result", exc_info=True)
+
+    async def _run_tool(self, tool_id: str, name: str, raw: str, ticket: ToolTicket | None = None) -> None:
+        from . import context_wait
+
+        asked = context_wait.now()  # the 15 s of claude.ai count from here, the line of changes included
+        try:
+            if ticket is not None:
+                await ticket.wait_turn()
+            await self._run_tool_now(tool_id, name, raw, asked)
+        finally:
+            if ticket is not None:
+                ticket.release()
+
+    async def _run_tool_now(self, tool_id: str, name: str, raw: str, asked: float | None = None) -> None:
+        from . import context_wait
         from .tool_runner import async_execute_tool
 
         try:
             args = json.loads(raw or "{}")
         except ValueError:
             args = {}
-        # Home Assistant knows which satellite is speaking once the agent has the turn.
-        try:
-            await asyncio.wait_for(self.claimed.wait(), 2.0)
-        except TimeoutError:
-            pass
+        # Home Assistant knows which satellite is speaking once the agent has the turn: wait for it,
+        # within the time the tool has left (see context_wait).
+        # NEEDS HARDWARE TEST: with LATENCY_LOG on, read the delay between the tool call and the claim
+        # on the Pi 4 with a real satellite (see HARDWARE_TESTS.md), then tune CONTEXT_WAIT_SECONDS.
+        llm_context = await context_wait.async_wait_for_context(
+            self.hass, self, name, context_wait.now() if asked is None else asked
+        )
         text, is_error = await async_execute_tool(
-            self.hass, self.web, self.llm_context, self._tool_names, self.token, name, args,
+            self.hass, self.web, llm_context, self._tool_names, self.token, name, args,
             self._org, self._conv, self.turn_id,
         )
-        if LOGGER.isEnabledFor(10) and getattr(self, "_audit", None) is not None:
-            self._audit["tool_calls"].append({"name": name, "args": args, "result_sent_to_claude": text, "is_error": is_error})
         self.mark("tool_done")
         self.text_q.put_nowait(("tool_result", tool_id, name, text, is_error))
         try:
@@ -822,26 +913,22 @@ class VoiceTurn:
         if self._closed:
             return
         self._closed = True
+        self.web.discard(self)
         if "audio_first" in self.marks:
             timeline = self.timeline()
             LOGGER.info(
-                "Voice turn %r: %d end(s) of sentence, %.1f s of audio sent, timeline (ms after the last end of speech): %s",
-                self.transcript_text,
+                "Voice turn (%d characters heard): %d end(s) of sentence, %.1f s of audio sent, timeline (ms after the last end of speech): %s",
+                len(self.transcript_text),
                 self.input_ends,
                 self.fed_bytes / 32000,
                 timeline,
             )
-            self.hass.bus.async_fire(f"{DOMAIN}_voice_turn", {"text": self.transcript_text, "timeline_ms": timeline})
-        if LOGGER.isEnabledFor(10) and getattr(self, "_audit", None) and self.transcript_text:
-            self._audit.update({"human_transcript": self.transcript_text, "timeline_ms": self.timeline()})
-            await self.hass.async_add_executor_job(
-                _write_audit, self.hass.config.path("claude_audit"), self._audit
-            )
+            self.hass.bus.async_fire(f"{DOMAIN}_voice_turn", {"timeline_ms": timeline})  # never the words heard
         if self._resolve_timer is not None:
             self._resolve_timer.cancel()
         if self._watchdog is not None:
             self._watchdog.cancel()
-        self.web.touch()
+        self.web.touch(self._conv)
         if self.transcript_text and self._conv:
             self.web.schedule_archive(self._conv)
         if self._ws is not None and not self._ws.closed:

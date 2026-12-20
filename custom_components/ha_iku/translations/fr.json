@@ -41,6 +41,12 @@
       "reconfigure_successful": "La nouvelle session fonctionne."
     }
   },
+  "issues": {
+    "recurrence_failed": {
+      "title": "Une action programmée de Claude ne fonctionne pas",
+      "description": "{what} : {reason}.\n\nCette action n'a pas pu être faite, et une action répétée est désactivée après trois échecs de suite. Demande à Claude la liste des actions programmées, annule celle-ci puis crée-la de nouveau."
+    }
+  },
   "options": {
     "step": {
       "init": {
@@ -49,7 +55,17 @@
         "data": {
           "model": "Modèle Claude",
           "voice": "Voix",
-          "speed": "Vitesse"
+          "speed": "Vitesse",
+          "satellite_room": "Pièce du satellite",
+          "satellite_conversations": "Une conversation Claude par satellite",
+          "timer_controls": "Ajouter du temps, mettre en pause et reprendre les minuteurs",
+          "relisten": "Laisser Claude rouvrir le micro"
+        },
+        "data_description": {
+          "satellite_room": "Indique à Claude de quelle pièce vient une demande (la pièce du satellite dans Home Assistant), comme un fait : il ne choisit jamais un appareil à votre place. « Dans les réponses » ajoute une ligne au premier résultat d'outil d'un tour ; « Aussi dans les outils » l'ajoute à la description des outils qui prennent une pièce. Désactivé par défaut.",
+          "satellite_conversations": "Chaque satellite a sa propre conversation sur claude.ai : « éteins-la » dans une pièce n'est pas comprise d'après ce qui a été dit dans une autre. « Automatique » ne sépare qu'à partir de deux satellites. Désactivé par défaut.",
+          "timer_controls": "Permet à Claude d'ajouter du temps à un minuteur, de le mettre en pause et de le reprendre (« ajoute deux minutes », « mets le minuteur en pause »). Désactivé par défaut.",
+          "relisten": "Permet à Claude de demander la réouverture du micro après sa réponse, sans poser de question (une réponse qui finit par un point d'interrogation le fait déjà). Désactivé par défaut."
         }
       },
       "confirm_model": {
@@ -74,7 +90,17 @@
           "data": {
             "model": "Modèle Claude",
             "voice": "Voix",
-            "speed": "Vitesse"
+            "speed": "Vitesse",
+            "satellite_room": "Pièce du satellite",
+            "satellite_conversations": "Une conversation Claude par satellite",
+            "timer_controls": "Ajouter du temps, mettre en pause et reprendre les minuteurs",
+            "relisten": "Laisser Claude rouvrir le micro"
+          },
+          "data_description": {
+            "satellite_room": "Indique à Claude de quelle pièce vient une demande (la pièce du satellite dans Home Assistant), comme un fait : il ne choisit jamais un appareil à votre place. « Dans les réponses » ajoute une ligne au premier résultat d'outil d'un tour ; « Aussi dans les outils » l'ajoute à la description des outils qui prennent une pièce. Désactivé par défaut.",
+            "satellite_conversations": "Chaque satellite a sa propre conversation sur claude.ai : « éteins-la » dans une pièce n'est pas comprise d'après ce qui a été dit dans une autre. « Automatique » ne sépare qu'à partir de deux satellites. Désactivé par défaut.",
+            "timer_controls": "Permet à Claude d'ajouter du temps à un minuteur, de le mettre en pause et de le reprendre (« ajoute deux minutes », « mets le minuteur en pause »). Désactivé par défaut.",
+            "relisten": "Permet à Claude de demander la réouverture du micro après sa réponse, sans poser de question (une réponse qui finit par un point d'interrogation le fait déjà). Désactivé par défaut."
           }
         },
         "confirm_model": {
@@ -104,6 +130,28 @@
         "unknown_model": "Aucun modèle ne correspond. Tape quelques lettres (par exemple Sonnet) et choisis dans la liste.",
         "unknown_voice": "Aucune voix de ce nom. Tape quelques lettres et choisis dans la liste."
       }
+    }
+  },
+  "selector": {
+    "satellite_room": {
+      "options": {
+        "off": "Désactivée",
+        "result": "Dans les réponses",
+        "tools": "Aussi dans les outils"
+      }
+    },
+    "satellite_conversations": {
+      "options": {
+        "off": "Désactivée",
+        "auto": "Automatique (à partir de deux satellites)",
+        "always": "Toujours (même avec un seul satellite)"
+      }
+    }
+  },
+  "services": {
+    "reset_approvals": {
+      "name": "Lever la pause des demandes d'approbation",
+      "description": "Claude met en pause les demandes d'approbation sur téléphone d'un même genre (voix, texte, minuteur, planification) pendant une minute au plus quand il y en a trop. Ce service lève toutes les pauses d'un coup et oublie les refus gardés : la demande suivante est posée de nouveau. Un redémarrage de Home Assistant fait de même."
     }
   }
 }

@@ -17,6 +17,7 @@ import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from . import turn_origin
 from .const import LOGGER
 from .voice_web import BASE, VoiceWeb, VoiceWebError
 
@@ -47,18 +48,28 @@ async def async_text_turn(
     llm_context: Any,
     org: str | None = None,
     conv: str | None = None,
+    origin: str = turn_origin.HUMAN,
 ) -> str:
-    """Send ``prompt`` to a Claude conversation, run its tools, return what it finally says."""
+    """Send ``prompt`` to a Claude conversation, run its tools, return what it finally says.
+
+    ``origin``: a person typed the text (the default), or the home woke Claude up (a timer that ended):
+    then no tool of this turn can open an access or confirm anything (``turn_origin``).
+    """
     import uuid
 
+    from . import satellite_ctx
     from .tool_runner import async_execute_tool
     from .voice_tools import build_tools
 
-    turn_key = uuid.uuid4().hex  # tells one typed turn from the next (see models.model_tool)
+    turn_key = uuid.uuid4().hex  # tells one typed turn from the next (see turn_origin)
     api = await web.async_home_api(llm_context)
+    place = satellite_ctx.text_place(hass, llm_context)  # None unless an option needs it
     if not org or not conv:
-        org, conv = await web.async_conversation(api)
-    specs, names = build_tools(api)
+        key = satellite_ctx.conversation_key(hass, place)
+        org, conv = await (web.async_conversation(api, key) if key else web.async_conversation(api))
+    if origin == turn_origin.HUMAN:
+        turn_origin.begin_turn(hass, turn_key, conv)  # a typed "no" is a turn too, even without a tool
+    specs, names = build_tools(api, satellite_ctx.tools_room(hass, place))
     client_tools = {spec["name"] for spec in specs}
     token = f"text-{conv}"
 
@@ -87,7 +98,7 @@ async def async_text_turn(
         except ValueError:
             args = {}
         text, is_error = await async_execute_tool(
-            hass, web, llm_context, names, token, name, args, org, conv, turn_key=turn_key
+            hass, web, llm_context, names, token, name, args, org, conv, turn_key=turn_key, origin=origin
         )
         try:
             await web.async_post_tool_result(org, conv, tool_id, text, is_error)
@@ -102,6 +113,7 @@ async def async_text_turn(
             timeout=aiohttp.ClientTimeout(total=TURN_TIMEOUT, sock_read=60),
         ) as resp:
             if resp.status != 200:
+                web.note_status(resp.status)
                 raise VoiceWebError(f"The text turn was refused (HTTP {resp.status}){await _refusal_detail(resp)}")
             async for raw in resp.content:
                 line = raw.decode("utf-8", "replace").strip()
@@ -137,5 +149,7 @@ async def async_text_turn(
             await asyncio.gather(*jobs, return_exceptions=True)
     if conv == getattr(web, "_conv", None):
         web.touch()
+    else:
+        satellite_ctx.touch_keyed(web, conv)
     await web._async_keep_new_cookies(resp)
     return "".join(texts).strip()
