@@ -2,7 +2,7 @@
 
 Claude as the whole brain of your Home Assistant voice assistant, through your claude.ai subscription: it listens (its own speech recognition), thinks, remembers the conversation, answers in its own voice, and controls your home with real tool calls.
 
-Why: a usual voice setup glues three separate parts together (speech-to-text, a language model, text-to-speech). Here all three are Claude's, in one session, so there is nothing to tune between them, and no API key to pay for. Reply sounds start about a second after you stop talking. You also get Internet access, timers, the choice of the Claude model by voice or in the interface, and per-tool access levels with phone confirmation.
+Why: a usual voice setup glues three separate parts together (speech-to-text, a language model, text-to-speech). Here all three are Claude's, in one session, so there is nothing to tune between them, and no API key to pay for. On the author's test bench, with generated speech, the reply sound started about a second after the end of the sentence (not measured on a Raspberry Pi or in a real room). You also get Internet access, timers, the choice of the Claude model by voice or in the interface, and per-tool access levels with phone confirmation.
 
 Unofficial: it uses your claude.ai website session, not a documented API, so it can break when claude.ai changes.
 
@@ -113,7 +113,109 @@ To talk to it with a browser microphone, Home Assistant must be reached over HTT
 
 When the session ends, Home Assistant asks for a new cookie. About ten days before the estimated end, a notification asks you to renew it from the integration's Reconfigure menu.
 
-## Known limits
+## What works and what does not
+
+This table is meant to be read as a list of limits, on both sides. The column "Proof" says how far each line has been checked:
+
+- **Tried**: the author tried it on a test instance of Home Assistant, with generated speech or typed text, against the real claude.ai.
+- **Unit tests**: covered by automated tests with fake devices and a fake claude.ai (the tests are not in this repository). Not tried on a real device.
+- **Written, untested**: the code exists, often behind an option that is off by default, and has never run with real hardware.
+- **No**: not supported.
+- **Impossible**: this integration cannot do it, for a reason given.
+
+Nothing has been tried with a real satellite, a real microphone in a room, or a real phone. The speech was synthesised.
+
+### Voice and conversation
+
+| Feature | Proof | Detail |
+|---|---|---|
+| Wake word | No | Not part of HA-Iku. The satellite or the Assist hardware does it (for example openWakeWord or ESPHome). No satellite has been tried yet. |
+| Speech recognition | Tried (French) | Done by claude.ai. The voice service lists 29 languages (cs, da, de, el, en, es, fr, hi, id, it, ja, ko, nl, no, pl, pt, ru, sv, tr, uk, ar, ca, fi, he, hu, ro, th, vi, zh). Only French has been tried by the author. A language outside the list is silently handled as English. |
+| Spoken answer | Tried | A claude.ai voice, speed 0.7 to 1.5. The default is `fr-douce`. |
+| Delay before the answer | Tried on a bench only | About one second to the first sound with generated speech. Not measured on a Raspberry Pi 4 or with a real satellite. Heavier models start later. |
+| Follow-up without saying the wake word again | Written, untested | Option "relisten", off by default. Home Assistant reopens the microphone when an answer ends with a question mark. |
+| Memory of the conversation | Tried | One claude.ai conversation, kept until 15 minutes of silence (and while a timer runs). |
+| Interrupting Claude while it speaks | Impossible | Home Assistant gives an agent no way to stop a satellite that is playing. Only the satellite firmware (wake word during playback) can. |
+| Two rooms talking at the same time | No | Turns can cross, and every voice shares one conversation. An option gives one conversation per satellite (written, untested, off by default). |
+| Knowing which room speaks | Written, untested | Option "satellite room", off by default. It is given to Claude as information only. By default Claude asks which room when you do not say it. |
+| Recognising who speaks | No | Only a socket for a separate provider exists (see "Who is speaking"). |
+| Working without Internet | No | Audio, transcripts and reasoning all go through claude.ai. There is no local fallback. |
+| Choosing the model, by voice or menu | Tried | Haiku by default. Heavier models need a second request. |
+
+### Controlling the home
+
+Only devices exposed to Assist can be reached. After turning something on or off, the integration reads the state back and only says "done" if the device changed.
+
+| Feature | Proof | Detail |
+|---|---|---|
+| Lights: on, off, brightness, colour | Tried | Also "put it back as before" (the state before the action is remembered, per conversation). |
+| A whole room ("turn off the living room") | Tried (lights only) | In the unit tests it also reaches the plugs, fans and media players of that room. The answer lists what was switched. |
+| "Turn everything off" | Tried | Lights only by default. Plugs and appliances (fans, humidifiers) only when asked. The answer says what stayed on. |
+| Plugs and switches, input booleans | Unit tests | |
+| Fans (speed), humidifiers | Unit tests | |
+| Thermostat target temperature | Unit tests | A thermostat is turned on or off only if it declares that feature. |
+| Shutters, blinds, curtains, gate, garage door | Tried | Own `cover` tool. A cover that cannot do an action says so. |
+| Locks | Unit tests | Own `lock` tool. |
+| Water, gas and heating valves | Tried | Own `valve` tool. Closing never asks, opening is an entrance. |
+| Alarm panel | Read only by design | It can be read, never armed or disarmed by voice. |
+| Scenes and scripts | Unit tests | Scripts exposed to Assist are offered as tools. A timer or a schedule cannot run them. |
+| Buttons, cameras, sirens, water heaters, remotes, automations, alerts | Unit tests | Switched by exact name only. A camera can be switched, not viewed. |
+| Vacuum cleaner | Read only | Home Assistant 2026.12 has no turn on / turn off for a vacuum, and no start, stop or return-to-base tool exists here yet. |
+| Reading sensors, doors, motion, smoke, temperatures | Tried (motion) | A binary sensor is spoken as open or closed, detected or not detected, by its class. |
+| Who is home | Unit tests | |
+| A name that is doubtful | Tried | The code lists the closest devices, with room and state. It never chooses one. Claude chooses or asks. |
+| A big home | Unit tests | The device list sent to Claude is shortened by size. From about 350 exposed devices, a command on one device costs two calls instead of one (a lookup first). Never tried on a real big home. |
+
+### Time, reminders and routines
+
+| Feature | Proof | Detail |
+|---|---|---|
+| Timers and reminders (a delay, or a time such as "at 11 pm") | Tried | Claude is woken when it ends, can use tools, then announces on the satellite. They survive a restart. At most 20 at once. |
+| List and cancel timers | Tried | |
+| Add time, pause, resume a timer | Written, untested | Option "timer controls", off by default. |
+| A ringing alarm clock or timer sound | No | The end of a timer is a spoken announcement, not a ring. |
+| Repeating actions ("every evening at 11 pm") | Tried | Claude reads the action back, you say yes, then Home Assistant replays it itself with no call to claude.ai. Limited to switching things on or off, locking and closing. 20 schedules at most, 5 creations an hour. |
+| A timer or a schedule that opens or unlocks | Refused, by design | Nobody is there to approve. Closing and locking are allowed. |
+| Creating automations or scenes by voice | No, by design | |
+| Calendar | Unit tests | Reading events only. |
+| Shopping and task lists | Unit tests | Home Assistant's to-do lists: read, add, check off. |
+
+### Information
+
+| Feature | Proof | Detail |
+|---|---|---|
+| General questions and web search | Tried | Done by claude.ai itself, not by a tool of this integration. |
+| Weather | Unit tests | Needs a weather entity exposed to Assist. |
+| History of your own devices | Unit tests | Past values of exposed entities. |
+| News, sports, traffic, recipes | Through web search | No dedicated feature. |
+
+### Media, communication, shopping
+
+| Feature | Proof | Detail |
+|---|---|---|
+| Pause, resume, next, previous, volume of a media player | Unit tests | |
+| Playing a song, an album, a playlist or a radio by name | No | |
+| Music services, multi-room music groups | No | Whatever Home Assistant exposes as media players only. |
+| Lowering the music while Claude speaks | No | |
+| Announcements, broadcast, intercom, drop-in | No | Only the end of a timer is announced. |
+| Calls and messages to people | No | A notification to a phone of the home exists (`send_notification`, unit tests). |
+| Third-party "skills" | No | What Home Assistant integrations and your scripts offer, nothing more. |
+| Buying, ordering | No | |
+| Looking for a lost phone, glass-break or sound detection | No | |
+
+### Safety, privacy, reliability
+
+| Feature | Proof | Detail |
+|---|---|---|
+| Phone confirmation before an action | Unit tests | Tried with a fake phone only. 12 seconds to answer. |
+| Rules per tool (`claude_access.yaml`) | Unit tests | The check fails closed. It judges the request again after it is narrowed (area aliases, shutter position). |
+| Identity of the speaker | No | A socket only. Without it, anyone who can be heard is the owner. |
+| What stays on your host | Tried | No transcript is written on the Home Assistant host, and the event of a turn carries no text. |
+| What goes to claude.ai | By design | All audio, transcripts and tool results. They appear in your claude.ai history. |
+| Cost | | Your claude.ai subscription allowance. When it is used up, claude.ai refuses and the integration tells you. |
+| Stability | | Unofficial: it uses the website session, which expires (about 28 days) and can change without notice. The terms of use have not been checked for this use. |
+
+## Other limits
 
 - The cookie gives access to your whole claude.ai account and it expires. The session lasts about 28 days when claude.ai gives no date. The integration keeps the renewed cookies that claude.ai sends back.
 - It needs Internet. The audio, the transcripts and the reasoning all go through claude.ai. Nothing is processed locally.
@@ -126,7 +228,7 @@ When the session ends, Home Assistant asks for a new cookie. About ten days befo
 - One entry only, so one claude.ai account for the whole home.
 - Designed for one speaker at a time. Two rooms talking together are not supported: the turns can cross, and every voice shares one claude.ai conversation (and its memory) for 15 minutes.
 - The room of the satellite is not used for device commands unless you turn on the options "satellite room" and "one conversation per satellite" (off by default, not yet tried on a real satellite: see the options menu). Claude is told not to guess a room, so it asks which one if you do not name it.
-- Timers are delayed commands, not native timers: no ring, no LED, lost when Home Assistant restarts. The announcement of a timer works with one satellite only.
+- Timers are delayed commands, not native timers: no ring and no LED. They survive a restart of Home Assistant (a timer that ended less than ten minutes before the restart is run at startup, an older one is given up). The announcement of a timer works with one satellite only.
 - Music: pause, resume, next, previous and volume only. No "play this" by name.
 - No local fallback. Without Internet or with an expired cookie, voice does not work at all.
 - Not tested, and possibly wrong: sentence triggers and "prefer handling commands locally" (an action might run twice), `ask_question`, `start_conversation`, announcements to several satellites. No broadcast or intercom tool.
