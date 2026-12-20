@@ -1,5 +1,10 @@
 # HA-Iku
 
+> [!CAUTION]
+> **Using this project goes against Anthropic's rules.** Anthropic's Consumer Terms do not allow access to its services "through automated or non-human means, whether through a bot, script, or otherwise", except with an API key or with Anthropic's explicit permission. HA-Iku does exactly that: it drives the voice mode of claude.ai with your own session cookie, from a script, without any permission from Anthropic.
+>
+> If you use it, your claude.ai account may be limited or suspended, and you do it at your own risk. Anthropic has been enforcing these rules against third-party tools since early 2026. This project is not affiliated with, approved or supported by Anthropic. "Claude" and "Haiku" are names of Anthropic.
+
 Claude as the whole brain of your Home Assistant voice assistant, through your claude.ai subscription: it listens (its own speech recognition), thinks, remembers the conversation, answers in its own voice, and controls your home with real tool calls.
 
 > **Status: of limited use today.** This project started from the idea that voice assistants were still dim: a good language model behind a speaker was something you had to build yourself. It should have been released almost a year ago, before language models were built into the commercial assistants. Today that gap is mostly closed, and for most people a speaker with a built-in assistant is simpler, supported and about the same price. It is published anyway, in case someone wants to play with it, learn from it, or build on it. Read "What works and what does not" below before you start.
@@ -217,14 +222,14 @@ Only devices exposed to Assist can be reached. After turning something on or off
 | What stays on your host | Tried | No transcript is written on the Home Assistant host, and the event of a turn carries no text. |
 | What goes to claude.ai | By design | All audio, transcripts and tool results. They appear in your claude.ai history. |
 | Cost | | Your claude.ai subscription allowance. When it is used up, claude.ai refuses and the integration tells you. |
-| Stability | | Unofficial: it uses the website session, which expires (about 28 days) and can change without notice. The terms of use have not been checked for this use. |
+| Stability | | Unofficial: it uses the website session, which expires (about 28 days) and can change without notice. It goes against Anthropic's Consumer Terms (see the warning at the top). |
 
 ## Other limits
 
 - The cookie gives access to your whole claude.ai account and it expires. The session lasts about 28 days when claude.ai gives no date. The integration keeps the renewed cookies that claude.ai sends back.
 - It needs Internet. The audio, the transcripts and the reasoning all go through claude.ai. Nothing is processed locally.
 - The voice session of claude.ai gives up on a tool that takes more than about 15 seconds (measured on a test bench). Tools must answer faster. This is why the phone confirmation waits only 12 seconds.
-- The interface is not official or documented. It can change or close without notice. The terms of use have not been checked for this use.
+- The interface is not official or documented. It can change or close without notice. It goes against Anthropic's Consumer Terms (see the warning at the top).
 - The audio and the transcripts appear in your claude.ai history. Nothing is written on the Home Assistant host.
 - A timer that ends, or a schedule being replayed, never unlocks, opens, runs a script or a button, and cannot create or cancel a schedule: nobody is there to say yes.
 - Anyone who can be heard is treated as the owner, unless you add rules and an identity provider. Do not expose a lock or a gate to Assist if that is not acceptable.
